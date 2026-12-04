@@ -1,7 +1,7 @@
 import { WORK_ACTIONS, type WorkAction } from "./store/thread-work.js";
 import { z } from "zod";
 import type { BbPluginApi } from "@get-bb/plugin-sdk";
-import { crossTeamRefusal, scopeFor, type Scope } from "./bindings.js";
+import { crossTeamRefusal, missingIssueMessage, scopeFor, teamKeyOf, type Scope } from "./bindings.js";
 import type { LinearClient } from "./linear/client.js";
 import { describeError } from "./linear/errors.js";
 import {
@@ -301,7 +301,15 @@ export function registerTools(bb: BbPluginApi, deps: ToolDeps): void {
         ? await deps.refreshIssue(idOrIdentifier, permitted, signal)
         : local;
     if (issue === null) {
-      throw new Error(`No issue called ${idOrIdentifier}.`);
+      throw new Error(
+        missingIssueMessage({
+          identifier: idOrIdentifier,
+          teams: deps.store.teamsByKey(teamKeyOf(idOrIdentifier) ?? ""),
+          permittedTeamIds: permitted,
+          action,
+          boundTo: "this bb project",
+        }),
+      );
     }
 
     if (!permitted.includes(issue.teamId)) {

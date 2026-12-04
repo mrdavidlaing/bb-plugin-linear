@@ -91,6 +91,40 @@ export function crossTeamRefusal(input: {
   );
 }
 
+/** The team key an identifier such as `ENG-42` starts with. */
+export function teamKeyOf(identifier: string): string | null {
+  return /^([A-Za-z][A-Za-z0-9]*)-\d+$/.exec(identifier.trim())?.[1] ?? null;
+}
+
+/**
+ * What to say when an identifier resolved to nothing.
+ *
+ * "No issue called ECO-59" is true only from inside the caller's scope, and it
+ * reads as a fact about Linear: an agent given it reported that bb was
+ * connected to a different workspace. When the identifier's team is one this
+ * key can see and the caller is simply not bound to it, say that, with the
+ * command that fixes it. Whether the issue exists is not claimed either way.
+ */
+export function missingIssueMessage(input: {
+  readonly identifier: string;
+  /** Every cached team whose key matches the identifier's prefix. */
+  readonly teams: readonly { readonly id: string; readonly name: string; readonly key: string }[];
+  readonly permittedTeamIds: readonly string[];
+  readonly action: "read" | "write";
+  /** Whose bindings `permittedTeamIds` came from. */
+  readonly boundTo: "any bb project" | "this bb project";
+}): string {
+  const team = input.teams[0];
+  if (team === undefined || input.teams.some((entry) => input.permittedTeamIds.includes(entry.id))) {
+    return `No issue called ${input.identifier}.`;
+  }
+  return (
+    `${input.identifier} can't be ${input.action === "read" ? "read" : "changed"} from here: ` +
+    `${team.name} (${team.key}) isn't bound to ${input.boundTo}. ` +
+    `Bind it first: bb linear bind ${team.key}${input.action === "read" ? " --role read" : ""} --project <id>`
+  );
+}
+
 export function refuseCrossTeam(input: Parameters<typeof crossTeamRefusal>[0]): never {
   throw refused(crossTeamRefusal(input));
 }
