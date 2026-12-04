@@ -29,6 +29,7 @@ export const BOOLEAN_FLAGS: ReadonlySet<string> = new Set([
   "comments",
   "no-move",
   "verbose",
+  "wait",
 ]);
 
 export function parseArgs(

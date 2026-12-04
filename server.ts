@@ -97,7 +97,7 @@ import {
   resolveBinding,
   type LadderDeps,
 } from "./src/binding.js";
-import { crossTeamRefusal, scopeFor } from "./src/bindings.js";
+import { crossTeamRefusal, missingIssueMessage, scopeFor, teamKeyOf } from "./src/bindings.js";
 import {
   inferProjectLink,
   type IdentifierEvidence,
@@ -4235,7 +4235,12 @@ export function createPlugin(makeClient: LinearClientFactory = createLinearClien
         publishStructure();
         return { ok: true, message: `Unbound ${team.key}.` };
       },
-      sync: async (full) => {
+      sync: async (full, wait) => {
+        // Asked to wait, it is awaited: the caller is about to read, and a
+        // read that races the backfill sees the old copy. A Linear failure
+        // leaves through the runner's one redacted exit.
+        if (wait) return (await backfillOnce(full)).issues;
+
         // A backfill is up to six requests and cannot fit in the CLI's
         // two-second budget, so it is started rather than awaited. Returning
         // -1 is the runner's signal to say "started" rather than a count it
@@ -4245,12 +4250,31 @@ export function createPlugin(makeClient: LinearClientFactory = createLinearClien
       },
 
       issue: async ({ identifier, comments }) => {
-        const result = await detailFor(identifier);
+        // `detailFor` answers `loading` at once for an issue the mirror does
+        // not hold, which suits a panel that refetches when the fetch lands.
+        // A command line has nobody to refetch for it, so this waits.
+        let result = await detailFor(identifier);
+        const deadline = Date.now() + CLI_ISSUE_WAIT_MS;
+        while (result.kind === "loading" && Date.now() < deadline) {
+          await new Promise((resolve) => setTimeout(resolve, 100));
+          result = await detailFor(identifier);
+        }
         if (result.kind === "missing") {
-          return { ok: false, text: `No issue called ${result.identifier}.` };
+          return {
+            ok: false,
+            text: missingIssueMessage({
+              identifier: result.identifier,
+              teams: store.teamsByKey(teamKeyOf(result.identifier) ?? ""),
+              permittedTeamIds: store.boundTeamIds(),
+              action: "read",
+              boundTo: "any bb project",
+            }),
+          };
         }
         if (result.kind === "refused") return { ok: false, text: result.message };
-        if (result.kind === "loading") return { ok: false, text: "Still reading." };
+        if (result.kind === "loading") {
+          return { ok: false, text: "Linear has not answered yet. Try again in a moment." };
+        }
 
         const issue = store.issue(result.detail.id);
         if (issue === null) return { ok: false, text: `No issue called ${identifier}.` };
@@ -4258,20 +4282,70 @@ export function createPlugin(makeClient: LinearClientFactory = createLinearClien
         // Shown from the child's side too: a link made with `set --parent` or
         // `relate` has to be readable back from the issue it was made on.
         const parent = issue.parentId === null ? null : store.issue(issue.parentId);
+        const context = toolContext(
+          [issue.teamId],
+          [issue.assigneeId, ...issueComments.map((comment) => comment.userId)].filter(
+            (id): id is string => id !== null,
+          ),
+        );
+        const relations = store.relationsFor(issue.id);
+        const state = issue.stateId === null ? undefined : context.states.get(issue.stateId);
+        const team = context.teams.get(issue.teamId);
+        const memberName = (id: string | null): string | null =>
+          id === null ? null : (context.members.get(id)?.displayName ?? null);
         return {
           ok: true,
+          // The same issue as the text form, as fields: a caller that wants
+          // the description should not have to cut it out from between two
+          // headings.
+          data: {
+            id: issue.id,
+            identifier: issue.identifier,
+            title: issue.title,
+            url: issue.url,
+            description: issue.description,
+            team: team === undefined ? null : { key: team.key, name: team.name },
+            state: state === undefined ? null : { name: state.name, type: state.type },
+            priority: {
+              value: issue.priority,
+              label: context.priorityLabels.get(issue.priority) ?? null,
+            },
+            assignee: memberName(issue.assigneeId),
+            estimate: issue.estimate,
+            dueDate: issue.dueDate,
+            labels: issue.labelIds
+              .map((id) => context.labels.get(id)?.name)
+              .filter((name): name is string => name !== undefined),
+            branchName: issue.branchName,
+            parent: parent === null ? null : { identifier: parent.identifier, title: parent.title },
+            relations: relations.map((relation) => ({
+              type: relation.type,
+              inverse: relation.inverse,
+              identifier: relation.identifier,
+              title: relation.title,
+            })),
+            subIssues: result.detail.subIssues.map((child) => ({
+              identifier: child.identifier,
+              title: child.title,
+              done: child.done,
+            })),
+            ...(comments
+              ? {
+                  comments: issueComments.map((comment) => ({
+                    author: memberName(comment.userId),
+                    body: comment.body,
+                    createdAt: comment.createdAt,
+                  })),
+                }
+              : {}),
+          },
           text: issueDetailText(
             issue,
-            toolContext(
-              [issue.teamId],
-              [issue.assigneeId, ...issueComments.map((comment) => comment.userId)].filter(
-                (id): id is string => id !== null,
-              ),
-            ),
+            context,
             {
               ...(comments ? { comments: issueComments } : {}),
               parent: parent === null ? null : { identifier: parent.identifier, title: parent.title },
-              relations: store.relationsFor(issue.id),
+              relations,
               subIssues: result.detail.subIssues.map((child) => ({
                 identifier: child.identifier,
                 title: child.title,
@@ -4286,24 +4360,8 @@ export function createPlugin(makeClient: LinearClientFactory = createLinearClien
         const target = await resolveForWrite(identifier, projectId);
         if ("message" in target) return { ok: false, message: target.message };
 
-        // Matched against the team's own states, by name **or** by type. A
-        // workspace whose review column is called "Überprüfung" is served by
-        // the type; a workspace with three started states is served by the
-        // name. Neither is guessed.
-        const states = store.workflowStates(target.issue.teamId);
-        const needle = state.trim().toLowerCase();
-        const match =
-          states.find((entry) => entry.name.toLowerCase() === needle) ??
-          states.filter((entry) => entry.type.toLowerCase() === needle)
-            .sort((a, b) => a.position - b.position)[0];
-        if (match === undefined) {
-          return {
-            ok: false,
-            message: `${target.team.name} has no state called "${state}". Its states are: ${states
-              .map((entry) => `${entry.name} (${entry.type})`)
-              .join(", ")}.`,
-          };
-        }
+        const match = matchState(target.issue.teamId, target.team.name, state);
+        if ("message" in match) return { ok: false, message: match.message };
 
         try {
           await updateIssue(
@@ -4583,7 +4641,17 @@ export function createPlugin(makeClient: LinearClientFactory = createLinearClien
         }
       },
 
-      create: async ({ title, description, team, assignee, priority, parent, projectId: project }) => {
+      create: async ({
+        title,
+        description,
+        team,
+        assignee,
+        priority,
+        labels,
+        state,
+        parent,
+        projectId: project,
+      }) => {
         const current = scopeFor(
           project ?? (await defaultProjectId()) ?? "",
           store.bindings(),
@@ -4637,6 +4705,32 @@ export function createPlugin(makeClient: LinearClientFactory = createLinearClien
           };
         }
 
+        // Names, matched against the team's own, and all of them before the
+        // create: an issue filed without the label it was asked for looks
+        // like it worked.
+        const labelIds: string[] = [];
+        if (labels !== undefined) {
+          const known = store.labels([target.id]);
+          for (const name of labels) {
+            const label = known.find((entry) => entry.name.toLowerCase() === name.toLowerCase());
+            if (label === undefined) {
+              return {
+                ok: false,
+                message: `No label called "${name}" on ${target.name}. Nothing was created.`,
+              };
+            }
+            labelIds.push(label.id);
+          }
+        }
+        let stateId: string | undefined;
+        if (state !== undefined) {
+          const match = matchState(target.id, target.name, state);
+          if ("message" in match) {
+            return { ok: false, message: `${match.message} Nothing was created.` };
+          }
+          stateId = match.id;
+        }
+
         // Before the create, not after: an issue filed at the top level
         // because its parent was mistyped is one nobody goes looking for.
         let parentIssue: NonNullable<ReturnType<Store["issue"]>> | null = null;
@@ -4656,6 +4750,8 @@ export function createPlugin(makeClient: LinearClientFactory = createLinearClien
             ...(description === undefined ? {} : { description }),
             ...(assignee === "me" && viewer !== null ? { assigneeId: viewer.id } : {}),
             ...(priority === undefined ? {} : { priority }),
+            ...(labelIds.length === 0 ? {} : { labelIds }),
+            ...(stateId === undefined ? {} : { stateId }),
             ...(parentIssue === null ? {} : { parentId: parentIssue.id }),
             clientId: clientId(),
           });
@@ -5043,6 +5139,35 @@ export function createPlugin(makeClient: LinearClientFactory = createLinearClien
       };
     }
 
+    /** How long `bb linear issue` waits for an issue the mirror does not hold. */
+    const CLI_ISSUE_WAIT_MS = 15_000;
+
+    /**
+     * Match a state against the team's own, by name **or** by type. A
+     * workspace whose review column is called "Überprüfung" is served by the
+     * type; a workspace with three started states is served by the name.
+     * Neither is guessed.
+     */
+    function matchState(
+      teamId: string,
+      teamName: string,
+      wanted: string,
+    ): { id: string; name: string } | { message: string } {
+      const states = store.workflowStates(teamId);
+      const needle = wanted.trim().toLowerCase();
+      const match =
+        states.find((entry) => entry.name.toLowerCase() === needle) ??
+        states
+          .filter((entry) => entry.type.toLowerCase() === needle)
+          .sort((a, b) => a.position - b.position)[0];
+      if (match !== undefined) return match;
+      return {
+        message: `${teamName} has no state called "${wanted}". Its states are: ${states
+          .map((entry) => `${entry.name} (${entry.type})`)
+          .join(", ")}.`,
+      };
+    }
+
     /** An issue resolved for a command, with the scope it was resolved in. */
     interface ResolvedIssue {
       issue: NonNullable<ReturnType<Store["issue"]>>;
@@ -5120,7 +5245,17 @@ export function createPlugin(makeClient: LinearClientFactory = createLinearClien
           null,
         );
       }
-      if (issue === null) return { message: `No issue called ${identifier}.` };
+      if (issue === null) {
+        return {
+          message: missingIssueMessage({
+            identifier,
+            teams: store.teamsByKey(teamKeyOf(identifier) ?? ""),
+            permittedTeamIds: permitted,
+            action,
+            boundTo: "this bb project",
+          }),
+        };
+      }
       const team = store.team(issue.teamId);
       if (!permitted.includes(issue.teamId)) {
         const allowed = permitted

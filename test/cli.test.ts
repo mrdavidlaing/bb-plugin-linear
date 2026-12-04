@@ -44,7 +44,7 @@ function environment(overrides: Partial<CliEnvironment> = {}): CliEnvironment {
     bind: async () => ({ ok: true, message: "Bound." }),
     unbind: async () => ({ ok: true, message: "Unbound." }),
     sync: async () => 0,
-    issue: async () => ({ ok: true, text: "ENG-1 — An issue" }),
+    issue: async () => ({ ok: true, text: "ENG-1 — An issue", data: { identifier: "ENG-1" } }),
     move: async () => ({ ok: true, message: "ENG-1 → Done" }),
     assign: async () => ({ ok: true, message: "ENG-1 assigned to Ada Lovelace." }),
     comment: async () => ({ ok: true, message: "Commented on ENG-1." }),
@@ -274,6 +274,45 @@ describe("bb linear", () => {
       }),
     )(["set", "ENG-1", "--description", "## Outcome\n\nTwo steps.\n"], CTX);
     expect(seen).toBe("## Outcome\n\nTwo steps.\n");
+  });
+
+  it("waits for a sync only when asked, and then reports what it read", async () => {
+    // Found live: `sync` returns at once, so a read straight after it races.
+    const seen: boolean[] = [];
+    const runner = createCliRunner(
+      environment({
+        sync: async (_full, wait) => {
+          seen.push(wait);
+          return wait ? 3 : -1;
+        },
+      }),
+    );
+    expect((await runner(["sync"], CTX)).stdout).toContain("Reading from Linear");
+    expect((await runner(["sync", "--wait"], CTX)).stdout).toContain("Read 3 issues.");
+    expect(seen).toEqual([false, true]);
+  });
+
+  it("hands create --label and --state over", async () => {
+    let seen: Record<string, unknown> = {};
+    await createCliRunner(
+      environment({
+        create: async (args) => {
+          seen = args as unknown as Record<string, unknown>;
+          return { ok: true, message: "ok" };
+        },
+      }),
+    )(["create", "Labelled", "--label", "bug,agent-filed", "--state", "Todo"], CTX);
+    expect(seen["labels"]).toEqual(["bug", "agent-filed"]);
+    expect(seen["state"]).toBe("Todo");
+  });
+
+  it("prints an issue as JSON when asked", async () => {
+    const result = await createCliRunner(
+      environment({
+        issue: async () => ({ ok: true, text: "ENG-1 — An issue", data: { identifier: "ENG-1" } }),
+      }),
+    )(["issue", "ENG-1", "--json"], CTX);
+    expect(JSON.parse(result.stdout ?? "")).toEqual({ identifier: "ENG-1" });
   });
 
   it("relates two issues, reading the line as a sentence", async () => {

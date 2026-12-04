@@ -61,14 +61,16 @@ export interface CliEnvironment {
     teamKey: string;
     projectId: string | undefined;
   }): Promise<{ ok: boolean; message: string }>;
-  sync(full: boolean): Promise<number>;
+  /** `wait` reads now and answers with the count; without it the read is
+   *  started and `-1` says so. */
+  sync(full: boolean, wait: boolean): Promise<number>;
   /** Reads are scoped to every bound team, because the mirror only ever holds
    *  bound teams' issues. Writes take a project so the binding's write set can
    *  be checked. */
   issue(args: {
     identifier: string;
     comments: boolean;
-  }): Promise<{ ok: boolean; text: string }>;
+  }): Promise<{ ok: boolean; text: string; data?: Record<string, unknown> }>;
   move(args: {
     identifier: string;
     state: string;
@@ -90,6 +92,10 @@ export interface CliEnvironment {
     team: string | undefined;
     assignee: string | undefined;
     priority: number | undefined;
+    /** Label names, as typed. */
+    labels: readonly string[] | undefined;
+    /** A state name or type, as typed. */
+    state: string | undefined;
     /** The issue to file the new one under, as typed. */
     parent: string | undefined;
     projectId: string | undefined;
@@ -197,18 +203,18 @@ export const CLI_COMMANDS: readonly PluginCliCommandInfo[] = [
   {
     name: "sync",
     summary: "Read the bound teams' open issues into the local copy now",
-    usage: "bb linear sync [--full]",
+    usage: "bb linear sync [--full] [--wait]",
   },
   {
     name: "issue",
     summary: "Read one issue in full",
-    usage: "bb linear issue <ENG-123> [--comments]",
+    usage: "bb linear issue <ENG-123> [--comments] [--json]",
   },
   {
     name: "create",
     summary: "Create an issue in the bound team",
     usage:
-      "bb linear create <title…> [--description <text>] [--team <KEY>] [--assignee me] [--priority 0-4] [--parent <ENG-123>]",
+      "bb linear create <title…> [--description <text>] [--team <KEY>] [--assignee me] [--priority 0-4] [--label <name,name>] [--state <name|type>] [--parent <ENG-123>]",
   },
   {
     name: "issues",
@@ -295,7 +301,7 @@ const USAGE = `bb linear — Linear issues, and the bb threads and pull requests
   bb linear bind <TEAM-KEY>     Bind a bb project to a Linear team
   bb linear unbind <TEAM-KEY>   Remove a binding
   bb linear refresh             Re-read the workspace after changing the key
-  bb linear sync [--full]       Read the bound teams' open issues now
+  bb linear sync [--full] [--wait]  Read the bound teams' open issues now
 
   bb linear create <title…>     Create an issue in the bound team
   bb linear issues              List the bound teams' issues, filtered
@@ -452,10 +458,11 @@ export function createCliRunner(env: CliEnvironment): CliRunner {
         }
 
         case "sync": {
-          const issues = await env.sync(flagBoolean(args, "full"));
+          const issues = await env.sync(flagBoolean(args, "full"), flagBoolean(args, "wait"));
           // A backfill is several requests and does not fit in the CLI's
           // two-second budget, so it runs in the background and this says so
-          // rather than inventing a count it never saw.
+          // rather than inventing a count it never saw. `--wait` is for the
+          // caller that reads straight afterwards and would otherwise race it.
           if (issues < 0) {
             return ok("Reading from Linear — `bb linear status` shows the result.\n");
           }
@@ -478,6 +485,11 @@ export function createCliRunner(env: CliEnvironment): CliRunner {
             team: flagString(args, "team"),
             assignee: flagString(args, "assignee"),
             priority: priority === undefined ? undefined : readPriority(priority),
+            labels: flagString(args, "label")
+              ?.split(",")
+              .map((name) => name.trim())
+              .filter((name) => name !== ""),
+            state: flagString(args, "state"),
             parent: flagString(args, "parent"),
             projectId: projectId(args, ctx),
           });
@@ -540,7 +552,10 @@ export function createCliRunner(env: CliEnvironment): CliRunner {
             identifier,
             comments: flagBoolean(args, "comments"),
           });
-          return result.ok ? ok(`${result.text}\n`) : fail(result.text);
+          if (!result.ok) return fail(result.text);
+          return ok(
+            wantsJson && result.data !== undefined ? json(result.data) : `${result.text}\n`,
+          );
         }
 
         case "move": {
