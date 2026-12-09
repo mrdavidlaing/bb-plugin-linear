@@ -343,6 +343,8 @@ export interface Store extends ThreadWorkStore {
 
   putMilestones(rows: readonly MilestoneRow[]): void;
   milestone(id: string): MilestoneRow | null;
+  /** One project's milestones, in Linear's own order. */
+  milestones(projectId: string): MilestoneRow[];
 
   putCycles(rows: readonly CycleRow[]): void;
   cycles(teamId: string): CycleRow[];
@@ -1855,6 +1857,17 @@ export function createStore(db: Database): Store {
         )
         .get(id) as MilestoneRow | undefined;
       return row ?? null;
+    },
+
+    milestones(projectId) {
+      return db
+        .prepare(
+          `SELECT id, project_id AS projectId, name, target_date AS targetDate,
+                  sort_order AS sortOrder, updated_at AS updatedAt
+             FROM milestone WHERE project_id = ?
+            ORDER BY sort_order, name`,
+        )
+        .all(projectId) as MilestoneRow[];
     },
 
     putCycles(rows) {

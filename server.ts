@@ -47,6 +47,7 @@ import {
   deleteComment as deleteLinearComment,
   editComment,
   postComment,
+  postProjectUpdate,
   react,
   relateIssues,
   setParent,
@@ -69,6 +70,20 @@ import { type WorkAction } from "./src/store/thread-work.js";
 import { threadIssuesFor, createWorkProjector } from "./src/thread-issues.js";
 import { glyphSpec, glyphsForStates, projectGlyphSpec } from "./src/select/glyph.js";
 import { issueDetailText } from "./src/tools-format.js";
+import {
+  healthLabel,
+  issuePlacement,
+  matchProject,
+  orphanedSubIssueNote,
+  projectDetailJson,
+  projectDetailText,
+  projectLine,
+  readHealth,
+  resolveMilestone,
+  teamForProject,
+  toProjectStatus,
+  type ProjectStatus,
+} from "./src/projects.js";
 import {
   mentionCandidates,
   relationCreateInput,
@@ -4289,6 +4304,7 @@ export function createPlugin(makeClient: LinearClientFactory = createLinearClien
           ),
         );
         const relations = store.relationsFor(issue.id);
+        const placement = issuePlacement(store, issue);
         const state = issue.stateId === null ? undefined : context.states.get(issue.stateId);
         const team = context.teams.get(issue.teamId);
         const memberName = (id: string | null): string | null =>
@@ -4317,6 +4333,8 @@ export function createPlugin(makeClient: LinearClientFactory = createLinearClien
               .map((id) => context.labels.get(id)?.name)
               .filter((name): name is string => name !== undefined),
             branchName: issue.branchName,
+            project: placement.project,
+            milestone: placement.milestone,
             parent: parent === null ? null : { identifier: parent.identifier, title: parent.title },
             relations: relations.map((relation) => ({
               type: relation.type,
@@ -4344,6 +4362,8 @@ export function createPlugin(makeClient: LinearClientFactory = createLinearClien
             context,
             {
               ...(comments ? { comments: issueComments } : {}),
+              project: placement.project,
+              milestone: placement.milestone,
               parent: parent === null ? null : { identifier: parent.identifier, title: parent.title },
               relations,
               subIssues: result.detail.subIssues.map((child) => ({
@@ -4499,27 +4519,37 @@ export function createPlugin(makeClient: LinearClientFactory = createLinearClien
           if (args.project === "none") {
             patch["projectId"] = null;
           } else {
-            const matches = store
-              .projects([issue.teamId])
-              .filter((entry) => entry.name.toLowerCase().includes(args.project!.toLowerCase()));
-            const exact = matches.find(
-              (entry) => entry.name.toLowerCase() === args.project!.toLowerCase(),
+            const chosen = matchProject(
+              store.projects([issue.teamId]),
+              args.project,
+              `on ${target.team.name}`,
             );
-            const chosen = exact ?? (matches.length === 1 ? matches[0] : undefined);
-            if (chosen === undefined) {
-              return {
-                ok: false,
-                message:
-                  matches.length === 0
-                    ? `No project matching "${args.project}" on ${target.team.name}.`
-                    : `"${args.project}" matches ${String(matches.length)}: ${matches
-                        .map((entry) => entry.name)
-                        .join(", ")}.`,
-              };
-            }
+            if ("message" in chosen) return { ok: false, message: chosen.message };
             patch["projectId"] = chosen.id;
           }
           changed.push("project");
+        }
+
+        if (args.milestone !== undefined) {
+          if (args.milestone === "none") {
+            patch["milestoneId"] = null;
+          } else {
+            // Against the project the issue will be in once this lands, so
+            // `--project X --milestone Y` in one call works and a milestone
+            // from any other project is refused naming both.
+            const milestone = await resolveMilestone({
+              reads: store,
+              refresh: refreshMilestones,
+              issue: issue.identifier,
+              projectId:
+                "projectId" in patch ? (patch["projectId"] as string | null) : issue.projectId,
+              wanted: args.milestone,
+              by: "name",
+            });
+            if ("message" in milestone) return { ok: false, message: milestone.message };
+            patch["milestoneId"] = milestone.id;
+          }
+          changed.push("milestone");
         }
 
         if (args.cycle !== undefined) {
@@ -4583,7 +4613,7 @@ export function createPlugin(makeClient: LinearClientFactory = createLinearClien
           return {
             ok: false,
             message:
-              "Nothing to change. Try --priority, --estimate, --due, --project, --cycle, --title, --description, --label, --unlabel or --parent.",
+              "Nothing to change. Try --priority, --estimate, --due, --project, --milestone, --cycle, --title, --description, --label, --unlabel or --parent.",
           };
         }
 
@@ -4592,6 +4622,129 @@ export function createPlugin(makeClient: LinearClientFactory = createLinearClien
           return {
             ok: true,
             message: `${issue.identifier}: changed ${joinSentence([...new Set(changed)])}.`,
+          };
+        } catch (error) {
+          return { ok: false, message: describeError(error) };
+        }
+      },
+
+      /**
+       * One project, or all of them.
+       *
+       * The list is the mirror and costs nothing. One project also asks
+       * Linear for its latest status update, which is not mirrored — and still
+       * answers from the local copy when Linear does not.
+       */
+      project: async ({ name, projectId }) => {
+        const current = scopeFor(
+          projectId ?? (await defaultProjectId()) ?? "",
+          store.bindings(),
+        );
+        if (current.readTeamIds.length === 0) {
+          return {
+            ok: false,
+            text: "No bb project is bound to a Linear team. Run: bb linear bind <TEAM-KEY> --project <id>",
+          };
+        }
+        const projects = store.projects(current.readTeamIds);
+        const named = projectNamer(current.readTeamIds, projects);
+
+        if (name === undefined) {
+          return {
+            ok: true,
+            text:
+              projects.length === 0
+                ? "The bound teams have no projects."
+                : projects
+                    .map((entry) =>
+                      projectLine(entry, {
+                        ...named(entry),
+                        milestoneCount: store.milestones(entry.id).length,
+                      }),
+                    )
+                    .join("\n"),
+            data: {
+              projects: projects.map((entry) => ({
+                id: entry.id,
+                name: entry.name,
+                status: named(entry).statusName,
+                lead: named(entry).leadName,
+                targetDate: entry.targetDate,
+                progress: entry.progress,
+                milestones: store.milestones(entry.id).map((milestone) => ({
+                  id: milestone.id,
+                  name: milestone.name,
+                  targetDate: milestone.targetDate,
+                })),
+              })),
+            },
+          };
+        }
+
+        const match = matchProject(projects, name, "among the bound teams' projects");
+        if ("message" in match) return { ok: false, text: match.message };
+        const live = await readProjectStatus(match.id);
+        const detail = {
+          project: match,
+          ...named(match),
+          milestones: live?.milestones ?? store.milestones(match.id),
+          live,
+        };
+        return { ok: true, text: projectDetailText(detail), data: projectDetailJson(detail) };
+      },
+
+      projectUpdate: async ({ project, health, body, projectId }) => {
+        const current = scopeFor(
+          projectId ?? (await defaultProjectId()) ?? "",
+          store.bindings(),
+        );
+        if (current.writeTeamIds.length === 0) {
+          return {
+            ok: false,
+            message:
+              "No bb project here is bound to a Linear team with write access. Run: bb linear bind <TEAM-KEY> --project <id>",
+          };
+        }
+        // Required, never defaulted: Linear reads an omitted health as on
+        // track, which would be a claim nobody made.
+        const chosen = readHealth(health);
+        if (chosen === null) {
+          return {
+            ok: false,
+            message: "--health takes on-track, at-risk or off-track. Nothing was posted.",
+          };
+        }
+        const match = matchProject(
+          store.projects(current.readTeamIds),
+          project,
+          "among the bound teams' projects",
+        );
+        if ("message" in match) {
+          return { ok: false, message: `${match.message} Nothing was posted.` };
+        }
+        const teamId = teamForProject(
+          (teamIds) => store.projects(teamIds),
+          current.writeTeamIds,
+          match.id,
+        );
+        if (teamId === null) {
+          return {
+            ok: false,
+            message: `This bb project can read "${match.name}" but cannot post to it: none of the teams it may write to works on that project.`,
+          };
+        }
+        try {
+          const update = await postProjectUpdate(mutations, clientForTeam(teamId), {
+            projectId: match.id,
+            health: chosen,
+            body,
+            clientId: clientId(),
+          });
+          return {
+            ok: true,
+            message: `Posted an update on "${match.name}", marked ${healthLabel(update.health)}.${
+              update.url === null ? "" : `\n${update.url}`
+            }`,
           };
         } catch (error) {
           return { ok: false, message: describeError(error) };
@@ -4650,6 +4803,8 @@ export function createPlugin(makeClient: LinearClientFactory = createLinearClien
         labels,
         state,
         parent,
+        linearProject,
+        milestone,
         projectId: project,
       }) => {
         const current = scopeFor(
@@ -4742,6 +4897,45 @@ export function createPlugin(makeClient: LinearClientFactory = createLinearClien
           parentIssue = resolved.issue;
         }
 
+        // Names, like everything else here, and both before the create: an
+        // issue filed outside the project it was asked for looks like it
+        // worked.
+        let linearProjectId: string | undefined;
+        let milestoneId: string | undefined;
+        if (linearProject !== undefined) {
+          const chosen = matchProject(store.projects([target.id]), linearProject, `on ${target.name}`);
+          if ("message" in chosen) {
+            // `--project` named the bb project here until it named the Linear
+            // one, so the old spelling is answered with the new one.
+            return {
+              ok: false,
+              message: `${chosen.message} Nothing was created. (--project is the Linear project to file the issue in; name the bb project with --bb-project.)`,
+            };
+          }
+          linearProjectId = chosen.id;
+        }
+        if (milestone !== undefined) {
+          const chosen = await resolveMilestone({
+            reads: store,
+            refresh: refreshMilestones,
+            issue: "The new issue",
+            projectId: linearProjectId ?? null,
+            wanted: milestone,
+            by: "name",
+          });
+          if ("message" in chosen) {
+            return {
+              ok: false,
+              message: `${
+                linearProjectId === undefined
+                  ? "--milestone needs --project: a milestone belongs to one project."
+                  : chosen.message
+              } Nothing was created.`,
+            };
+          }
+          milestoneId = chosen.id;
+        }
+
         const viewer = store.viewer([target.id]);
         try {
           const issue = await createIssue(mutations, clientForTeam, {
@@ -4753,13 +4947,19 @@ export function createPlugin(makeClient: LinearClientFactory = createLinearClien
             ...(labelIds.length === 0 ? {} : { labelIds }),
             ...(stateId === undefined ? {} : { stateId }),
             ...(parentIssue === null ? {} : { parentId: parentIssue.id }),
+            ...(linearProjectId === undefined ? {} : { projectId: linearProjectId }),
+            ...(milestoneId === undefined ? {} : { milestoneId }),
             clientId: clientId(),
           });
           return {
             ok: true,
             message: `Created ${issue.identifier} — ${issue.title}${
               parentIssue === null ? "" : `, under ${parentIssue.identifier}`
-            }${issue.url === null ? "" : `\n${issue.url}`}`,
+            }${issue.url === null ? "" : `\n${issue.url}`}${orphanedSubIssueNote(
+              issue,
+              parentIssue,
+              (id) => store.project(id)?.name ?? null,
+            )}`,
           };
         } catch (error) {
           return { ok: false, message: describeError(error) };
@@ -5139,6 +5339,60 @@ export function createPlugin(makeClient: LinearClientFactory = createLinearClien
       };
     }
 
+    /** A project's status and lead, as names. */
+    function projectNamer(
+      teamIds: readonly string[],
+      projects: readonly { leadId: string | null }[],
+    ) {
+      const statuses = new Map(
+        store.projectStatuses(teamIds).map((entry) => [entry.id, entry.name] as const),
+      );
+      const members = new Map(
+        store
+          .membersByIds(
+            projects.map((entry) => entry.leadId).filter((id): id is string => id !== null),
+          )
+          .map((entry) => [entry.id, entry.displayName] as const),
+      );
+      return (project: { statusId: string | null; leadId: string | null }) => ({
+        statusName: project.statusId === null ? null : (statuses.get(project.statusId) ?? null),
+        leadName: project.leadId === null ? null : (members.get(project.leadId) ?? null),
+      });
+    }
+
+    /**
+     * One project's health, latest status update and milestones, from Linear.
+     *
+     * The milestones are written to the mirror on the way through, so a
+     * milestone created a minute ago can be set by name straight afterwards.
+     * Null rather than a throw when Linear cannot be reached: every caller
+     * has the local copy to fall back on, and says that it did.
+     */
+    async function readProjectStatus(
+      projectId: string,
+      signal?: AbortSignal,
+    ): Promise<ProjectStatus | null> {
+      const teamId = teamForProject(
+        (teamIds) => store.projects(teamIds),
+        store.boundTeamIds(),
+        projectId,
+      );
+      try {
+        const result = await (teamId === null ? primaryClient() : clientForTeam(teamId))
+          .projectStatus(projectId, { initiator: "user", ...(signal ? { signal } : {}) });
+        if (result.project === null) return null;
+        const status = toProjectStatus(result.project, now());
+        store.putMilestones(status.milestones);
+        return status;
+      } catch (error) {
+        lifetime.log("debug", `Project ${projectId} could not be read: ${describeError(error)}`);
+        return null;
+      }
+    }
+
+    const refreshMilestones = async (projectId: string): Promise<boolean> =>
+      (await readProjectStatus(projectId)) !== null;
+
     /** How long `bb linear issue` waits for an issue the mirror does not hold. */
     const CLI_ISSUE_WAIT_MS = 15_000;
 
@@ -5305,6 +5559,7 @@ export function createPlugin(makeClient: LinearClientFactory = createLinearClien
         ),
       mutations,
       refreshIssue,
+      projectStatus: readProjectStatus,
       // `skills/linear/SKILL.md`'s frontmatter name. An **unknown** name
       // rejects this plugin's entire selection for the resolution, so this is
       // the one place it is written and it has to match the file.

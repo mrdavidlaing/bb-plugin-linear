@@ -1345,6 +1345,89 @@ export const BREADTH = doc(
   { projects: PROJECT_PAGE_SIZE, cycles: CYCLE_PAGE_SIZE, milestones: MILESTONE_PAGE_SIZE },
 );
 
+/** A project's milestones on a direct read. More than the breadth tier's
+ *  twenty, because this is the read an agent makes just before it writes a
+ *  milestone id, and a milestone missing from the list is one it cannot set. */
+export const PROJECT_STATUS_MILESTONES = 50;
+
+/**
+ * One project's reported health, its latest status update and its milestones.
+ *
+ * Read live rather than from the mirror: project updates are not mirrored, and
+ * the milestones the breadth tier holds can be a quarter of an hour old —
+ * which matters here and nowhere else, because a milestone somebody created a
+ * minute ago is exactly the one an agent is then asked to file issues under.
+ *
+ * `ProjectUpdate.isStale` is Linear's own answer to "is an update overdue":
+ * it accounts for the workspace's reminder schedule, which no comparison of
+ * `createdAt` against a local clock could.
+ */
+export const PROJECT_STATUS = doc(
+  "ProjectStatus",
+  "query",
+  `query ProjectStatus($id: String!, $milestones: Int!) {
+  project(id: $id) {
+    id
+    name
+    url
+    health
+    healthUpdatedAt
+    lastUpdate {
+      id
+      body
+      health
+      createdAt
+      url
+      isStale
+      user {
+        id
+        displayName
+      }
+    }
+    projectMilestones(first: $milestones) {
+      nodes {
+        id
+        name
+        targetDate
+        sortOrder
+        updatedAt
+      }
+      pageInfo {
+        hasNextPage
+      }
+    }
+  }
+}`,
+  { milestones: PROJECT_STATUS_MILESTONES },
+);
+
+/**
+ * Post a project status update, with a **client-generated `id`** for the same
+ * create-once reason a comment carries one.
+ *
+ * `health` is always sent. Linear defaults an omitted health to `onTrack`,
+ * which would be the plugin reporting a project healthy on behalf of somebody
+ * who never said so.
+ */
+export const PROJECT_UPDATE_CREATE = doc(
+  "ProjectUpdateCreate",
+  "mutation",
+  `mutation ProjectUpdateCreate($input: ProjectUpdateCreateInput!) {
+  projectUpdateCreate(input: $input) {
+    success
+    projectUpdate {
+      id
+      health
+      createdAt
+      url
+      project {
+        id
+      }
+    }
+  }
+}`,
+);
+
 /**
  * One issue's relations, both directions.
  *
