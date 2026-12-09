@@ -2,7 +2,7 @@ import { parseInstant } from "./format.js";
 import { unwrapMutation } from "./linear/client.js";
 import type { LinearClient } from "./linear/client.js";
 import { isLinearError, refused } from "./linear/errors.js";
-import type { CommentNode, IssueNode } from "./linear/types.js";
+import type { CommentNode, IssueNode, ProjectHealth } from "./linear/types.js";
 import type { CommentRow, ReactionRow } from "./store/rows.js";
 import type { Store } from "./store/store.js";
 import { toIssueInput } from "./sync/apply.js";
@@ -377,6 +377,10 @@ export async function createIssue(
     assigneeId?: string;
     priority?: number;
     parentId?: string;
+    /** The caller has already checked the project includes the team, and that
+     *  the milestone is one of that project's. */
+    projectId?: string;
+    milestoneId?: string;
     labelIds?: readonly string[];
     clientId: string;
   },
@@ -395,6 +399,10 @@ export async function createIssue(
         ...(input.assigneeId === undefined ? {} : { assigneeId: input.assigneeId }),
         ...(input.priority === undefined ? {} : { priority: input.priority }),
         ...(input.parentId === undefined ? {} : { parentId: input.parentId }),
+        ...(input.projectId === undefined ? {} : { projectId: input.projectId }),
+        ...(input.milestoneId === undefined
+          ? {}
+          : { projectMilestoneId: input.milestoneId }),
         // The one place `labelIds` is correct: there is no prior set to
         // clobber on a create.
         ...(input.labelIds === undefined ? {} : { labelIds: [...input.labelIds] }),
@@ -404,6 +412,34 @@ export async function createIssue(
     const issue = unwrapMutation<IssueNode>(result.issueCreate, "issue", "create that issue");
     absorbIssue(deps, issue);
     return issue;
+  });
+}
+
+/**
+ * Post a project status update, with a client-generated id.
+ *
+ * Nothing is absorbed: project updates are not mirrored, so there is no row to
+ * correct and no echo to record. The client is passed in rather than looked up
+ * from an issue, because a project belongs to teams and the caller has already
+ * chosen one this bb project may write to.
+ */
+export async function postProjectUpdate(
+  deps: MutationDeps,
+  client: LinearClient,
+  input: { projectId: string; health: ProjectHealth; body: string; clientId: string },
+): Promise<{ id: string; url: string | null; health: ProjectHealth }> {
+  const body = input.body.trim();
+  if (body === "") throw refused("A project update needs some text.");
+
+  return write(deps, "Couldn't post that project update", async () => {
+    const result = await client.createProjectUpdate(
+      { id: input.clientId, projectId: input.projectId, health: input.health, body },
+      { initiator: "user", ...(deps.signal ? { signal: deps.signal } : {}) },
+    );
+    const update = unwrapMutation<
+      NonNullable<typeof result.projectUpdateCreate.projectUpdate>
+    >(result.projectUpdateCreate, "projectUpdate", "post that project update");
+    return { id: update.id, url: update.url, health: update.health };
   });
 }
 

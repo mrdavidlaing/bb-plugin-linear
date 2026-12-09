@@ -98,6 +98,10 @@ export interface CliEnvironment {
     state: string | undefined;
     /** The issue to file the new one under, as typed. */
     parent: string | undefined;
+    /** The Linear project to file it in, by name. */
+    linearProject: string | undefined;
+    /** A milestone of that project, by name. */
+    milestone: string | undefined;
     projectId: string | undefined;
   }): Promise<{ ok: boolean; message: string }>;
   issues(args: {
@@ -124,6 +128,8 @@ export interface CliEnvironment {
     estimate: string | undefined;
     due: string | undefined;
     project: string | undefined;
+    /** A milestone of the issue's project by name, or `none` to clear it. */
+    milestone: string | undefined;
     cycle: string | undefined;
     title: string | undefined;
     addLabel: string | undefined;
@@ -132,6 +138,18 @@ export interface CliEnvironment {
     description: string | undefined;
     /** An identifier to file the issue under, or `none` to clear its parent. */
     parent: string | undefined;
+    projectId: string | undefined;
+  }): Promise<{ ok: boolean; message: string }>;
+  /** One Linear project in full, or every project when no name is given. */
+  project(args: {
+    name: string | undefined;
+    projectId: string | undefined;
+  }): Promise<{ ok: boolean; text: string; data?: Record<string, unknown> }>;
+  projectUpdate(args: {
+    project: string;
+    /** As typed; the environment refuses anything that is not a health. */
+    health: string | undefined;
+    body: string;
     projectId: string | undefined;
   }): Promise<{ ok: boolean; message: string }>;
   /** Direction matters: `identifier` is the one doing the blocking. */
@@ -214,7 +232,7 @@ export const CLI_COMMANDS: readonly PluginCliCommandInfo[] = [
     name: "create",
     summary: "Create an issue in the bound team",
     usage:
-      "bb linear create <title…> [--description <text>] [--team <KEY>] [--assignee me] [--priority 0-4] [--label <name,name>] [--state <name|type>] [--parent <ENG-123>]",
+      "bb linear create <title…> [--description <text>] [--team <KEY>] [--assignee me] [--priority 0-4] [--label <name,name>] [--state <name|type>] [--parent <ENG-123>] [--project <name>] [--milestone <name>] [--bb-project <id>]",
   },
   {
     name: "issues",
@@ -245,9 +263,21 @@ export const CLI_COMMANDS: readonly PluginCliCommandInfo[] = [
   {
     name: "set",
     summary:
-      "Change an issue's priority, estimate, due date, project, cycle, title, description, labels or parent",
+      "Change an issue's priority, estimate, due date, project, milestone, cycle, title, description, labels or parent",
     usage:
-      "bb linear set <ENG-123> [--priority 0-4] [--estimate <n>] [--due YYYY-MM-DD|none] [--project <name|none>] [--cycle <name|none>] [--title <text>] [--description <text|none>] [--label +name|-name] [--parent <ENG-123|none>] [--bb-project <id>]",
+      "bb linear set <ENG-123> [--priority 0-4] [--estimate <n>] [--due YYYY-MM-DD|none] [--project <name|none>] [--milestone <name|none>] [--cycle <name|none>] [--title <text>] [--description <text|none>] [--label +name|-name] [--parent <ENG-123|none>] [--bb-project <id>]",
+  },
+  {
+    name: "project",
+    summary:
+      "Read one Linear project — its milestones, health and latest status update — or list them all",
+    usage: "bb linear project [<name>] [--json] [--bb-project <id>]",
+  },
+  {
+    name: "project-update",
+    summary: "Post a status update on a Linear project, with its health",
+    usage:
+      "bb linear project-update <project-name> --health <on-track|at-risk|off-track> <text…> [--bb-project <id>]",
   },
   {
     name: "relate",
@@ -310,6 +340,9 @@ const USAGE = `bb linear — Linear issues, and the bb threads and pull requests
   bb linear assign <ENG-123> me Assign it
   bb linear set <ENG-123> --priority 1   Change anything else about it
   bb linear set <ENG-123> --parent <ENG-42>  File it under another issue
+  bb linear set <ENG-123> --milestone <name>  Put it in a milestone of its project
+  bb linear project [<name>]    A project's milestones, health and latest update
+  bb linear project-update <name> --health at-risk <text…>  Post a status update
   bb linear relate <ENG-123> blocks <ENG-456>  Relate two issues
   bb linear comment <ENG-123> … Comment on it
   bb linear attach <ENG-123> <url>  Attach a link to it
@@ -491,7 +524,11 @@ export function createCliRunner(env: CliEnvironment): CliRunner {
               .filter((name) => name !== ""),
             state: flagString(args, "state"),
             parent: flagString(args, "parent"),
-            projectId: projectId(args, ctx),
+            // As on `set`: `--project` is the Linear project to file the issue
+            // in, so the bb project is named with `--bb-project`.
+            linearProject: flagString(args, "project"),
+            milestone: flagString(args, "milestone"),
+            projectId: flagString(args, "bb-project") ?? ctx.projectId,
           });
           return result.ok ? ok(`${result.message}\n`) : fail(`${result.message}\n`);
         }
@@ -597,6 +634,7 @@ export function createCliRunner(env: CliEnvironment): CliRunner {
             estimate: flagString(args, "estimate"),
             due: flagString(args, "due"),
             project: flagString(args, "project"),
+            milestone: flagString(args, "milestone"),
             cycle: flagString(args, "cycle"),
             title: flagString(args, "title"),
             addLabel: flagString(args, "label"),
@@ -612,6 +650,39 @@ export function createCliRunner(env: CliEnvironment): CliRunner {
             // no team binding, and every `--project` came back "No issue".
             // `--bb-project` names the bb project when there is no folder or
             // thread to infer it from.
+            projectId: flagString(args, "bb-project") ?? ctx.projectId,
+          });
+          return result.ok ? ok(`${result.message}\n`) : fail(`${result.message}\n`);
+        }
+
+        case "project": {
+          // Everything after the command is the name, so a project called
+          // "Q4 Roadmap" needs no quoting.
+          const name = [...args.positional.slice(1), ...args.rest].join(" ").trim();
+          const result = await env.project({
+            name: name === "" ? undefined : name,
+            projectId: flagString(args, "bb-project") ?? ctx.projectId,
+          });
+          if (!result.ok) return fail(result.text);
+          return ok(
+            wantsJson && result.data !== undefined ? json(result.data) : `${result.text}\n`,
+          );
+        }
+
+        case "project-update": {
+          const project = args.positional[1];
+          // The project is one argument — quote a name with spaces — and
+          // everything after it is the update, as on `comment`.
+          const body = [...args.positional.slice(2), ...args.rest].join(" ");
+          if (project === undefined || body.trim() === "") {
+            return fail(
+              "bb linear project-update <project-name> --health <on-track|at-risk|off-track> <text…>",
+            );
+          }
+          const result = await env.projectUpdate({
+            project,
+            health: flagString(args, "health"),
+            body,
             projectId: flagString(args, "bb-project") ?? ctx.projectId,
           });
           return result.ok ? ok(`${result.message}\n`) : fail(`${result.message}\n`);

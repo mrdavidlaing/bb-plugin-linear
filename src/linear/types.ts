@@ -573,6 +573,51 @@ export interface WebhookDeleteResult {
   readonly webhookDelete: { readonly success: boolean };
 }
 
+/** Linear's `ProjectUpdateHealthType`, as the wire spells it. */
+export type ProjectHealth = "onTrack" | "atRisk" | "offTrack";
+
+export interface ProjectStatusResult {
+  readonly project: {
+    readonly id: string;
+    readonly name: string;
+    readonly url: string | null;
+    readonly health: ProjectHealth | null;
+    readonly healthUpdatedAt: string | null;
+    readonly lastUpdate: {
+      readonly id: string;
+      readonly body: string;
+      readonly health: ProjectHealth;
+      readonly createdAt: string;
+      readonly url: string | null;
+      readonly isStale: boolean;
+      readonly user: { readonly id: string; readonly displayName: string } | null;
+    } | null;
+    readonly projectMilestones: {
+      readonly nodes: readonly {
+        readonly id: string;
+        readonly name: string;
+        readonly targetDate: string | null;
+        readonly sortOrder: number;
+        readonly updatedAt: string;
+      }[];
+      readonly pageInfo: { readonly hasNextPage: boolean };
+    };
+  } | null;
+}
+
+export interface ProjectUpdateCreateResult {
+  readonly projectUpdateCreate: {
+    readonly success: boolean;
+    readonly projectUpdate: {
+      readonly id: string;
+      readonly health: ProjectHealth;
+      readonly createdAt: string;
+      readonly url: string | null;
+      readonly project: { readonly id: string } | null;
+    } | null;
+  };
+}
+
 export interface IssueCreateResult {
   readonly issueCreate: { readonly success: boolean; readonly issue: IssueNode | null };
 }

@@ -10,16 +10,29 @@ import {
   createIssue,
   editComment,
   postComment,
+  postProjectUpdate,
   react,
   relateIssues,
   setParent,
   updateIssue,
   type MutationDeps,
 } from "./mutations.js";
+import {
+  PROJECT_HEALTHS,
+  healthLabel,
+  issuePlacement,
+  matchProject,
+  orphanedSubIssueNote,
+  projectDetailText,
+  projectLine,
+  resolveMilestone,
+  teamForProject,
+  type ProjectStatus,
+} from "./projects.js";
 import type { AgentWrites } from "./settings.js";
 import { UNTRUSTED_LINEAR_POLICY } from "./security-boundaries.js";
 import { describeEvent, type TimelineVocabulary } from "./select/timeline.js";
-import type { BindingRow, IssueRow, TeamRow } from "./store/rows.js";
+import type { BindingRow, IssueRow, ProjectRow, TeamRow } from "./store/rows.js";
 import type { Store } from "./store/store.js";
 import {
   changeSummary,
@@ -91,6 +104,13 @@ export interface ToolDeps {
     readTeamIds: readonly string[],
     signal?: AbortSignal,
   ) => Promise<{ name: string; issues: IssueRow[] } | null>;
+  /** One project's health, latest status update and milestones, read from
+   *  Linear now and its milestones written to the mirror. Null when Linear
+   *  could not be reached — the caller says so and answers from the mirror. */
+  readonly projectStatus: (
+    projectId: string,
+    signal?: AbortSignal,
+  ) => Promise<ProjectStatus | null>;
   /** Injected rather than imported so the tool layer stays testable without a
    *  bb server. */
   readonly startThread: (input: {
@@ -120,6 +140,7 @@ const READ_TOOLS = [
   "linear_issue_get",
   "linear_issue_list",
   "linear_project_list",
+  "linear_project_get",
   "linear_cycle_get",
   "linear_view_run",
   "linear_thread_issue",
@@ -133,7 +154,13 @@ const COMMENT_TOOLS = ["linear_comment"] as const;
 /** `agentWrites: "full"`. Starting a thread is here rather than with the
  *  comment tools because it spends real resources — an environment, a
  *  worktree, a provider session — and an agent that can do that on a misread
- *  is a worse trade than one that has to ask. */
+ *  is a worse trade than one that has to ask.
+ *
+ *  Posting a project update is here rather than with the comment tools for a
+ *  different reason: a comment is one voice on one issue, while a project
+ *  update sets the project's reported health for everybody who follows it and
+ *  resets Linear's reminder that one is due. That is a statement made on the
+ *  human's behalf to a wider room than the default setting should reach. */
 const WRITE_TOOLS = [
   "linear_comment_react",
   "linear_comment_edit",
@@ -142,6 +169,7 @@ const WRITE_TOOLS = [
   "linear_issue_set_parent",
   "linear_issue_relate",
   "linear_issue_attach",
+  "linear_project_update_post",
   "linear_thread_start",
 ] as const;
 
@@ -341,6 +369,30 @@ export function registerTools(bb: BbPluginApi, deps: ToolDeps): void {
     return { comment, issue };
   }
 
+  /** A project's status and lead, as names. */
+  function projectNames(teamIds: readonly string[], projects: readonly ProjectRow[]) {
+    const statuses = new Map(
+      deps.store.projectStatuses(teamIds).map((entry) => [entry.id, entry.name]),
+    );
+    const members = new Map(
+      deps.store
+        .membersByIds(
+          projects.map((project) => project.leadId).filter((id): id is string => id !== null),
+        )
+        .map((entry) => [entry.id, entry]),
+    );
+    return (project: ProjectRow) => ({
+      statusName: project.statusId === null ? null : (statuses.get(project.statusId) ?? null),
+      leadName: project.leadId === null ? null : (members.get(project.leadId)?.displayName ?? null),
+    });
+  }
+  const namesOf = (teamIds: readonly string[], project: ProjectRow) =>
+    projectNames(teamIds, [project])(project);
+
+  /** Re-read one project's milestones into the mirror, for `resolveMilestone`. */
+  const refreshMilestones = (signal?: AbortSignal) => async (projectId: string) =>
+    (await deps.projectStatus(projectId, signal)) !== null;
+
   /* ── Read ──────────────────────────────────────────────────────────────── */
 
   bb.agents.registerTool({
@@ -510,6 +562,7 @@ export function registerTools(bb: BbPluginApi, deps: ToolDeps): void {
       };
       return issueDetailText(row, issueContext, {
         comments,
+        ...issuePlacement(deps.store, row),
         parent: parent === null ? null : { identifier: parent.identifier, title: parent.title },
         attachments: deps.store.attachmentsFor(row.id),
         documents: deps.store.documentsFor(row.id),
@@ -594,7 +647,7 @@ export function registerTools(bb: BbPluginApi, deps: ToolDeps): void {
   bb.agents.registerTool({
     name: "linear_project_list",
     description:
-      "List the Linear projects the bound teams work on, with their status, lead, dates and how far along they are.",
+      "List the Linear projects the bound teams work on, with their status, lead, dates, how far along they are, and the id a write takes. linear_project_get reads one project's milestones and latest status update.",
     parameters: z.object({}),
     execute: (_params, ctx) => {
       const current = scope(ctx.projectId);
@@ -602,29 +655,54 @@ export function registerTools(bb: BbPluginApi, deps: ToolDeps): void {
       const projects = deps.store.projects(current.readTeamIds);
       if (projects.length === 0) return "The bound teams have no projects.";
 
-      const statuses = new Map(deps.store.projectStatuses(current.readTeamIds).map((entry) => [entry.id, entry.name]));
-      const members = new Map(
-        deps.store
-          .membersByIds(
-            projects
-              .map((project) => project.leadId)
-              .filter((id): id is string => id !== null),
-          )
-          .map((entry) => [entry.id, entry]),
-      );
+      const names = projectNames(current.readTeamIds, projects);
       return projects
-        .map((entry) => {
-          const parts = [
-            entry.statusId === null ? null : (statuses.get(entry.statusId) ?? null),
-            entry.leadId === null ? null : (members.get(entry.leadId)?.displayName ?? null),
-            // A TimelessDate stays a string: it is a calendar fact, and
-            // converting it picks a timezone on somebody's behalf.
-            entry.targetDate === null ? null : `target ${entry.targetDate}`,
-            entry.progress === null ? null : `${String(Math.round(entry.progress * 100))}%`,
-          ].filter((part): part is string => part !== null && part !== "");
-          return `${entry.name}${parts.length === 0 ? "" : ` — ${parts.join(", ")}`}`;
-        })
+        .map((entry) =>
+          projectLine(entry, {
+            ...names(entry),
+            milestoneCount: deps.store.milestones(entry.id).length,
+          }),
+        )
         .join("\n");
+    },
+  });
+
+  bb.agents.registerTool({
+    name: "linear_project_get",
+    description:
+      "Read one Linear project: its status, its milestones with their full names and ids, its reported health, and its latest status update with whether a new one is overdue. Call this before setting a milestone on an issue or posting a project update.",
+    instructions:
+      "Never guess a milestone name or id. Call linear_project_get first — a milestone belongs to exactly one project, and its id is what linear_issue_update takes.",
+    parameters: z.object({
+      project: z
+        .string()
+        .min(1)
+        .describe("The project's name, a distinctive part of it, or its id from linear_project_list."),
+    }),
+    presentation: {
+      label: {
+        pending: "Reading a Linear project",
+        completed: "Read a Linear project",
+      },
+    },
+    execute: async ({ project }, ctx) => {
+      const current = scope(ctx.projectId);
+      if (current.readTeamIds.length === 0) return UNBOUND_INSTRUCTION;
+      const projects = deps.store.projects(current.readTeamIds);
+      const match = matchProject(projects, project, "among the bound teams' projects");
+      if ("message" in match) {
+        return { content: [{ type: "text", text: match.message }], isError: true };
+      }
+      // The one read tool that waits on Linear, because status updates are
+      // not mirrored. It still answers when Linear does not: the milestones
+      // come from the local copy and the text says the update is unknown.
+      const live = await deps.projectStatus(match.id, ctx.signal);
+      return projectDetailText({
+        project: match,
+        ...namesOf(current.readTeamIds, match),
+        milestones: live?.milestones ?? deps.store.milestones(match.id),
+        live,
+      });
     },
   });
 
@@ -786,7 +864,7 @@ export function registerTools(bb: BbPluginApi, deps: ToolDeps): void {
   bb.agents.registerTool({
     name: "linear_issue_update",
     description:
-      "Change a Linear issue's state, assignee, priority, estimate or labels. Call linear_team_context first to get the ids — a state's name is not its id, and matching on a name is matching on English.",
+      "Change a Linear issue's state, assignee, priority, estimate, labels, project or project milestone. Call linear_team_context first to get the ids — a state's name is not its id, and matching on a name is matching on English. Project ids come from linear_project_list and milestone ids from linear_project_get.",
     parameters: z.object({
       issue: z.string().min(1),
       stateId: z.string().optional().describe("From linear_team_context."),
@@ -804,7 +882,18 @@ export function registerTools(bb: BbPluginApi, deps: ToolDeps): void {
         .nullable()
         .optional()
         .describe("A calendar date as YYYY-MM-DD. null clears it."),
-      projectId: z.string().nullable().optional(),
+      projectId: z
+        .string()
+        .nullable()
+        .optional()
+        .describe("From linear_project_list. null removes the project, and its milestone with it."),
+      milestoneId: z
+        .string()
+        .nullable()
+        .optional()
+        .describe(
+          "A project milestone id from linear_project_get. It must belong to the issue's project — pass projectId in the same call to set both. null clears the milestone.",
+        ),
       cycleId: z.string().nullable().optional(),
       title: z.string().min(1).optional(),
       description: z.string().optional().describe("Markdown. Replaces the whole description."),
@@ -827,11 +916,28 @@ export function registerTools(bb: BbPluginApi, deps: ToolDeps): void {
       if (params.estimate !== undefined) changed.push("estimate");
       if (params.dueDate !== undefined) changed.push("due date");
       if (params.projectId !== undefined) changed.push("project");
+      if (params.milestoneId !== undefined) changed.push("milestone");
       if (params.cycleId !== undefined) changed.push("cycle");
       if (params.title !== undefined) changed.push("title");
       if (params.description !== undefined) changed.push("description");
       if (params.addLabelIds !== undefined || params.removeLabelIds !== undefined) {
         changed.push("labels");
+      }
+
+      // Checked here, where both names are to hand: Linear's own refusal for
+      // a milestone from another project is about an id.
+      if (typeof params.milestoneId === "string") {
+        const milestone = await resolveMilestone({
+          reads: deps.store,
+          refresh: refreshMilestones(ctx.signal),
+          issue: row.identifier,
+          projectId: params.projectId === undefined ? row.projectId : params.projectId,
+          wanted: params.milestoneId,
+          by: "id",
+        });
+        if ("message" in milestone) {
+          return { content: [{ type: "text", text: milestone.message }], isError: true };
+        }
       }
 
       try {
@@ -845,6 +951,7 @@ export function registerTools(bb: BbPluginApi, deps: ToolDeps): void {
             ...(params.estimate === undefined ? {} : { estimate: params.estimate }),
             ...(params.dueDate === undefined ? {} : { dueDate: params.dueDate }),
             ...(params.projectId === undefined ? {} : { projectId: params.projectId }),
+            ...(params.milestoneId === undefined ? {} : { milestoneId: params.milestoneId }),
             ...(params.cycleId === undefined ? {} : { cycleId: params.cycleId }),
             ...(params.title === undefined ? {} : { title: params.title }),
             ...(params.description === undefined ? {} : { description: params.description }),
@@ -866,9 +973,9 @@ export function registerTools(bb: BbPluginApi, deps: ToolDeps): void {
   bb.agents.registerTool({
     name: "linear_issue_create",
     description:
-      "Create a Linear issue in the bound team. Call linear_team_context first if you want to set a state, assignee or labels — a state's name is not its id.",
+      "Create a Linear issue in the bound team, optionally in a project and one of its milestones. Call linear_team_context first if you want to set a state, assignee or labels — a state's name is not its id.",
     instructions:
-      "Create an issue when the human asked for one, or when you found something that genuinely needs tracking and said so. Filing issues nobody asked for fills somebody's tracker with your notes.",
+      "Create an issue when the human asked for one, or when you found something that genuinely needs tracking and said so. Filing issues nobody asked for fills somebody's tracker with your notes. A sub-issue does not reliably land in its parent's project: pass projectId when it belongs there.",
     parameters: z.object({
       title: z.string().min(1),
       description: z.string().optional().describe("Markdown."),
@@ -882,6 +989,16 @@ export function registerTools(bb: BbPluginApi, deps: ToolDeps): void {
       assigneeId: z.string().optional(),
       priority: z.number().int().min(0).max(4).optional(),
       parent: z.string().optional().describe("An identifier such as ENG-42 to file this under."),
+      projectId: z
+        .string()
+        .optional()
+        .describe(
+          "From linear_project_list. Pass it for a sub-issue too — do not rely on the parent's project being inherited.",
+        ),
+      milestoneId: z
+        .string()
+        .optional()
+        .describe("A milestone of that project, from linear_project_get. Needs projectId."),
       labelIds: z.array(z.string()).optional(),
     }),
     presentation: {
@@ -898,6 +1015,37 @@ export function registerTools(bb: BbPluginApi, deps: ToolDeps): void {
           ? null
           : await resolveIssue(current, params.parent, "read", ctx.signal);
 
+      // Both checked before the create: an issue filed outside the project it
+      // was asked for looks like it worked.
+      if (
+        params.projectId !== undefined &&
+        !deps.store.projects([team.id]).some((entry) => entry.id === params.projectId)
+      ) {
+        return {
+          content: [{
+            type: "text",
+            text: `${team.name} has no project with id ${params.projectId}. Nothing was created; call linear_project_list for the ids.`,
+          }],
+          isError: true,
+        };
+      }
+      if (params.milestoneId !== undefined) {
+        const milestone = await resolveMilestone({
+          reads: deps.store,
+          refresh: refreshMilestones(ctx.signal),
+          issue: "The new issue",
+          projectId: params.projectId ?? null,
+          wanted: params.milestoneId,
+          by: "id",
+        });
+        if ("message" in milestone) {
+          return {
+            content: [{ type: "text", text: `${milestone.message} Nothing was created.` }],
+            isError: true,
+          };
+        }
+      }
+
       try {
         const issue = await createIssue(deps.mutations, (teamId) => deps.clientForTeam(teamId), {
           teamId: team.id,
@@ -907,12 +1055,14 @@ export function registerTools(bb: BbPluginApi, deps: ToolDeps): void {
           ...(params.assigneeId === undefined ? {} : { assigneeId: params.assigneeId }),
           ...(params.priority === undefined ? {} : { priority: params.priority }),
           ...(parent === null ? {} : { parentId: parent.id }),
+          ...(params.projectId === undefined ? {} : { projectId: params.projectId }),
+          ...(params.milestoneId === undefined ? {} : { milestoneId: params.milestoneId }),
           ...(params.labelIds === undefined ? {} : { labelIds: params.labelIds }),
           clientId: clientId(),
         });
         return `Created ${issue.identifier} — ${issue.title}${
           issue.url === null ? "" : `\n${issue.url}`
-        }`;
+        }${orphanedSubIssueNote(issue, parent, (id) => deps.store.project(id)?.name ?? null)}`;
       } catch (error) {
         return { content: [{ type: "text", text: describeError(error) }], isError: true };
       }
@@ -1017,6 +1167,70 @@ export function registerTools(bb: BbPluginApi, deps: ToolDeps): void {
         return result.alreadyThere
           ? `That link is already on ${row.identifier}.`
           : `Attached to ${row.identifier}.`;
+      } catch (error) {
+        return { content: [{ type: "text", text: describeError(error) }], isError: true };
+      }
+    },
+  });
+
+  bb.agents.registerTool({
+    name: "linear_project_update_post",
+    description:
+      "Post a status update on a Linear project: a health (on track, at risk or off track) and a markdown body. It sets the project's reported health for everyone who follows the project, and clears Linear's reminder that an update is due.",
+    instructions:
+      "Post a project update when the human asked for one, and tell them what you posted. Read the previous update with linear_project_get first, so the new one continues from it. The health is a claim made in the human's name: choose it from what they told you or what the issues show, never by default.",
+    parameters: z.object({
+      project: z
+        .string()
+        .min(1)
+        .describe("The project's name, a distinctive part of it, or its id from linear_project_list."),
+      health: z
+        .enum(PROJECT_HEALTHS)
+        .describe("onTrack, atRisk or offTrack. Required: there is no default."),
+      body: z.string().min(1).describe("Markdown."),
+    }),
+    presentation: {
+      label: {
+        pending: "Posting a Linear project update",
+        completed: "Posted a Linear project update",
+      },
+    },
+    execute: async ({ project, health, body }, ctx) => {
+      const current = scope(ctx.projectId);
+      const match = matchProject(
+        deps.store.projects(current.readTeamIds),
+        project,
+        "among the bound teams' projects",
+      );
+      if ("message" in match) {
+        return { content: [{ type: "text", text: match.message }], isError: true };
+      }
+      // A project is shared between teams. This bb project may post to it
+      // only through a team it is allowed to write to.
+      const teamId = teamForProject(
+        (teamIds) => deps.store.projects(teamIds),
+        current.writeTeamIds,
+        match.id,
+      );
+      if (teamId === null) {
+        return {
+          content: [{
+            type: "text",
+            text: `This bb project can read "${match.name}" but cannot post to it: none of the teams it may write to works on that project.`,
+          }],
+          isError: true,
+        };
+      }
+      try {
+        const update = await postProjectUpdate(deps.mutations, deps.clientForTeam(teamId), {
+          projectId: match.id,
+          health,
+          body,
+          clientId: clientId(),
+        });
+        return `Posted an update on "${match.name}", marked ${healthLabel(update.health)}.${
+          update.url === null ? "" : `\n${update.url}`
+        }`;
       } catch (error) {
         return { content: [{ type: "text", text: describeError(error) }], isError: true };
       }

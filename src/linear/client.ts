@@ -27,6 +27,9 @@ import {
   CYCLE_PAGE_SIZE,
   ISSUE_RELATIONS,
   MILESTONE_PAGE_SIZE,
+  PROJECT_STATUS,
+  PROJECT_STATUS_MILESTONES,
+  PROJECT_UPDATE_CREATE,
   PROJECT_PAGE_SIZE,
   NOTIFICATIONS,
   NOTIFICATION_PAGE_SIZE,
@@ -81,6 +84,8 @@ import type {
   AttachmentLinkResult,
   IssueArchiveResult,
   IssueCreateResult,
+  ProjectStatusResult,
+  ProjectUpdateCreateResult,
   IssueRelationCreateResult,
   IssueRelationDeleteResult,
   ReactionCreateResult,
@@ -206,6 +211,16 @@ export interface LinearClient {
 
   /** Projects, their milestones, and the bound teams' cycles. */
   breadth(teamIds: readonly string[], options?: CallOptions): Promise<BreadthResult>;
+
+  /** One project's health, latest status update and milestones, live. */
+  projectStatus(projectId: string, options?: CallOptions): Promise<ProjectStatusResult>;
+
+  /** Post a project status update. `input.id` is a client-generated UUID, as
+   *  on a comment, so a deliberate retry is not a second update. */
+  createProjectUpdate(
+    input: { id: string; projectId: string; health: string; body: string },
+    options?: CallOptions,
+  ): Promise<ProjectUpdateCreateResult>;
 
   /** One issue's relations, both directions. */
   relations(issueId: string, options?: CallOptions): Promise<IssueRelationsResult>;
@@ -404,6 +419,18 @@ export const createLinearClient: LinearClientFactory = (session, options) => {
           cycles: CYCLE_PAGE_SIZE,
           milestones: MILESTONE_PAGE_SIZE,
         }),
+      ),
+
+    projectStatus: (projectId, callOptions) =>
+      transport.execute<ProjectStatusResult>(
+        PROJECT_STATUS,
+        call(callOptions, { id: projectId, milestones: PROJECT_STATUS_MILESTONES }),
+      ),
+
+    createProjectUpdate: (input, callOptions) =>
+      transport.execute<ProjectUpdateCreateResult>(
+        PROJECT_UPDATE_CREATE,
+        call(callOptions, { input }),
       ),
 
     relations: (issueId, callOptions) =>

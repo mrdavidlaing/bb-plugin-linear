@@ -201,19 +201,19 @@ Turn off "Allow changes to Linear" and every mutation (edits, comments, creation
 
 ## Agents get the real thing
 
-Up to nineteen `linear_*` tools over one credential, identical in Claude, Codex, Kimi, OpenCode and Gemini threads, in any project bound to a Linear team. They read the team's own vocabulary (states, labels, people, estimate scale, never guessed), search locally and escalate to Linear on request, and read and write in consolidated calls. They also include the tools no remote integration can have: this thread's **own work**, readable and writable. A bundled skill teaches the conventions.
+Up to twenty-one `linear_*` tools over one credential, identical in Claude, Codex, Kimi, OpenCode and Gemini threads, in any project bound to a Linear team. They read the team's own vocabulary (states, labels, people, estimate scale, never guessed), search locally and escalate to Linear on request, and read and write in consolidated calls. They also include the tools no remote integration can have: this thread's **own work**, readable and writable. A bundled skill teaches the conventions.
 
 <details>
 <summary>The agent tools</summary>
 
 | Tools | Available at |
 | --- | --- |
-| `linear_team_context`, `linear_search`, `linear_view_run`, `linear_issue_get`, `linear_issue_list`, `linear_project_list`, `linear_cycle_get` | Every setting |
+| `linear_team_context`, `linear_search`, `linear_view_run`, `linear_issue_get`, `linear_issue_list`, `linear_project_list`, `linear_project_get`, `linear_cycle_get` | Every setting |
 | `linear_thread_issue`, `linear_thread_work`, `linear_thread_bind` (these read and change bb's record of the thread's work, never Linear) | Every setting |
 | `linear_comment` | Comment and Full |
-| `linear_comment_react`, `linear_comment_edit`, `linear_issue_update`, `linear_issue_create`, `linear_issue_set_parent`, `linear_issue_relate`, `linear_issue_attach`, `linear_thread_start` | Full |
+| `linear_comment_react`, `linear_comment_edit`, `linear_issue_update`, `linear_issue_create`, `linear_issue_set_parent`, `linear_issue_relate`, `linear_issue_attach`, `linear_project_update_post`, `linear_thread_start` | Full |
 
-"What agents may change in Linear" picks the setting: **Off** (10 tools), **Comment**, the default (11), or **Full** (all 19). Agents never get delete, archive or workspace administration at any setting.
+"What agents may change in Linear" picks the setting: **Off** (11 tools), **Comment**, the default (12), or **Full** (all 21). Posting a project status update needs Full: unlike a comment, it sets the project's reported health for everyone who follows it. Agents never get delete, archive or workspace administration at any setting.
 
 </details>
 
@@ -260,12 +260,13 @@ bb linear teams | bind | unbind | refresh teams and project bindings
 bb linear issues | issue | create | sync  the mirror, read and written
 bb linear move | assign | set | comment   one issue, changed (set --parent files it under another)
 bb linear relate                          blocks, related, duplicate, similar
+bb linear project | project-update        a project's milestones, health and latest update; post one
 bb linear attach | archive                links; reversible archive
 bb linear inbox | webhook | forget        inbox; webhooks; leave no trace
 bb linear start | link | unlink | work    threads, current and concurrent work
 ```
 
-Every read answers from the local copy. Run any read with `--json` for machine output. Commands that need a bb project use the one you run them from, or `--project <id>`. `set` uses `--project` for the Linear project to move the issue into, so it takes `--bb-project <id>` for the bb project.
+Every read answers from the local copy, with one exception: `bb linear project <name>` also asks Linear for the project's latest status update, which is not mirrored, and says so when Linear cannot be reached. Run any read with `--json` for machine output. Commands that need a bb project use the one you run them from, or `--project <id>`. `set` and `create` use `--project` for the Linear project the issue goes into (and `--milestone` for one of that project's milestones), so they take `--bb-project <id>` for the bb project, as do `project` and `project-update`.
 
 </details>
 

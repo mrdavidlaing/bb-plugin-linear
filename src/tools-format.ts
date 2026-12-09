@@ -54,6 +54,9 @@ export function issueDetailText(
     readonly attachments?: readonly AttachmentRow[];
     readonly documents?: readonly DocumentRow[];
     readonly relations?: readonly RelationDetailRow[];
+    /** Ids beside the names, because both are what a later write takes. */
+    readonly project?: { id: string; name: string } | null;
+    readonly milestone?: { id: string; name: string } | null;
     readonly activity?: readonly {
       readonly at: number;
       readonly actor: string;
@@ -80,6 +83,22 @@ export function issueDetailText(
     .map((id) => context.labels.get(id)?.name)
     .filter((name): name is string => name !== undefined);
   if (labels.length > 0) facts.push(`Labels: ${labels.join(", ")}`);
+  // Said even when empty: "no project" is the fact that explains why an
+  // issue is missing from a project's board, and silence would not.
+  if (extras.project !== undefined) {
+    facts.push(
+      extras.project === null
+        ? "Project: none"
+        : `Project: ${extras.project.name} (project id ${extras.project.id})`,
+    );
+    if (extras.project !== null) {
+      facts.push(
+        extras.milestone === undefined || extras.milestone === null
+          ? "Milestone: none"
+          : `Milestone: ${extras.milestone.name} (milestone id ${extras.milestone.id})`,
+      );
+    }
+  }
   if (issue.branchName !== null) facts.push(`Branch: ${issue.branchName}`);
   if (issue.url !== null) facts.push(`URL: ${issue.url}`);
   facts.push(`Issue id: ${issue.id}`);

@@ -48,7 +48,11 @@ const CREATED: IssueNode = {
   parent: { id: "a" },
 };
 
-export async function cliServerFixture() {
+export async function cliServerFixture(
+  // Extra Linear client methods a test wants answered. Anything not named
+  // here or below still fails loudly.
+  extra: Record<string, (...args: never[]) => unknown> = {},
+) {
   const creates: Record<string, unknown>[] = [];
   const updates: { issueId: string; input: Record<string, unknown> }[] = [];
   const relations: Record<string, unknown>[] = [];
@@ -58,10 +62,23 @@ export async function cliServerFixture() {
   const client = new Proxy({} as LinearClient, {
     get: (_target, name) => {
       if (name === "then") return undefined;
+      if (typeof name === "string" && name in extra) return extra[name];
       if (name === "createIssue") {
         return async (input: Record<string, unknown>) => {
           creates.push(input);
-          return { issueCreate: { success: true, issue: CREATED } };
+          return {
+            issueCreate: {
+              success: true,
+              issue: {
+                ...CREATED,
+                project: typeof input["projectId"] === "string" ? { id: input["projectId"] } : null,
+                projectMilestone:
+                  typeof input["projectMilestoneId"] === "string"
+                    ? { id: input["projectMilestoneId"] }
+                    : null,
+              },
+            },
+          };
         };
       }
       if (name === "updateIssue") {
@@ -78,6 +95,11 @@ export async function cliServerFixture() {
                 title: "An issue",
                 parent: typeof input["parentId"] === "string" ? { id: input["parentId"] } : null,
                 description: typeof input["description"] === "string" ? input["description"] : null,
+                project: typeof input["projectId"] === "string" ? { id: input["projectId"] } : null,
+                projectMilestone:
+                  typeof input["projectMilestoneId"] === "string"
+                    ? { id: input["projectMilestoneId"] }
+                    : null,
               },
             },
           };

@@ -1,6 +1,6 @@
 ---
 name: linear
-description: How to read and write Linear from a bb thread — the team's own vocabulary, the scoping rules, and the two mistakes that look like they worked. Use whenever a task involves a Linear issue, a state change, an assignment, a comment, or starting work from an issue.
+description: How to read and write Linear from a bb thread — the team's own vocabulary, the scoping rules, and the mistakes that look like they worked. Use whenever a task involves a Linear issue, a state change, an assignment, a comment, a project, a project milestone, a project status update, or starting work from an issue.
 ---
 
 # Working with Linear from bb
@@ -56,9 +56,61 @@ Writes go to Linear. Two things follow:
 
 With agent writes set to **Full**, the additional tools are
 `linear_issue_update`, `linear_issue_create`, `linear_issue_set_parent`,
-`linear_issue_relate`, `linear_issue_attach`, `linear_comment_react`,
-`linear_comment_edit`, and `linear_thread_start`. Comment edits are limited to
+`linear_issue_relate`, `linear_issue_attach`, `linear_project_update_post`,
+`linear_comment_react`, `linear_comment_edit`, and `linear_thread_start`. Comment edits are limited to
 the viewer's own comments. There is deliberately no delete or archive tool.
+
+## Projects and milestones
+
+An issue can be in one Linear **project**, and in one of that project's
+**milestones**. `linear_issue_get` and `bb linear issue <ENG-123> --json` say
+which, with the ids, and say "Project: none" when there is none.
+
+A milestone belongs to exactly one project, so the same rule applies as for
+states: never guess one.
+
+- `linear_project_list` (`bb linear project`) lists the bound teams' projects
+  with their ids.
+- `linear_project_get` (`bb linear project <name>`) reads one project: its
+  milestones with full names and ids, its health, and its latest status
+  update. Call it before you set a milestone.
+- Set a milestone with `linear_issue_update`'s `milestoneId`, or
+  `bb linear set <ENG-123> --milestone <name>`; `null` or `none` clears it.
+
+Two refusals to expect. An issue with **no project** cannot take a milestone:
+set its project first, or pass both in one call (`projectId` with
+`milestoneId`, or `--project <name> --milestone <name>`). A milestone from
+**another project** is refused naming both projects; do not retry with a
+similar-looking name, read the project and use one of its own.
+
+**A sub-issue is not reliably in its parent's project.** An issue created
+under a parent can land in no project at all, and then it is missing from the
+project's board and from every milestone until somebody notices. When a
+sub-issue belongs in the project, say so: `projectId` (and `milestoneId`) on
+`linear_issue_create`, or `bb linear create … --parent <ENG-123> --project
+<name> --milestone <name>`. If the create answers with a note that the new
+issue is in no project although its parent is, fix it then.
+
+## Project status updates
+
+A project carries status updates: a health (**on track**, **at risk** or **off
+track**) and a markdown body. The whole team reads them, the project's health
+badge comes from the latest one, and Linear flags a project when one is
+overdue.
+
+- Read the latest with `linear_project_get` or `bb linear project <name>`:
+  health, author, date, body, and an "Overdue" line when Linear marks the
+  update stale. This is the one read that asks Linear instead of the local
+  copy; if Linear cannot be reached it says so and still lists the milestones.
+- Post one with `linear_project_update_post`, or
+  `bb linear project-update "<project name>" --health <on-track|at-risk|off-track> <text…>`.
+  The tool needs agent writes set to **Full**.
+
+An update speaks for the human to everyone who follows the project, so post
+one when they asked for it, and tell them the health and the text you posted.
+Read the previous update first and continue from it. The health has no
+default: choose it from what the human said or what the issues show, and if
+you cannot tell, ask. Updates cannot be edited or removed from here.
 
 ## This thread's Linear work
 
@@ -108,16 +160,20 @@ chose, and the plugin will say in one line if it had to name the branch itself
 rather than using the one Linear generated. Pass that line along; it is the
 kind of thing that costs an afternoon when it goes unmentioned.
 
-## Two mistakes that look like they worked
+## Three mistakes that look like they worked
 
 **Moving an issue to a state from another team.** State ids are per team. A
 state id from Engineering is not valid on Design, and the error will be about
 an id rather than about a team, which is confusing. Call
 `linear_team_context` for the team you are actually writing to.
 
+**Filing a sub-issue and assuming it is in the parent's project.** It may be
+in none. Pass the project when creating, and read the create's answer.
+
 **Assuming a comment posted because nothing threw.** It did post — the tools
 check Linear's `success` field and a null entity, both of which can come back
 on an HTTP 200 — but say what you did rather than assuming the human saw it.
+The same holds for a project update.
 
 ## If every write is being refused
 
