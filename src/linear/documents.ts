@@ -407,10 +407,26 @@ export const ISSUES_EXIST = doc(
   { first: EXISTENCE_PAGE_SIZE },
 );
 
+/**
+ * Both relation directions of every open issue, ids only.
+ *
+ * This walk is also the 15-minute reconcile, and the only read that reaches
+ * an issue whose `updatedAt` did not move. A relation deleted in Linear has
+ * no tombstone, so the walk carries each open issue's relation ids and
+ * `applyIssues` drops the stored ones that are no longer there. It costs
+ * complexity points on requests the walk already makes, and no request of
+ * its own.
+ *
+ * `pageInfo { hasNextPage }` is what makes a delete safe: an issue with more
+ * relations in one direction than the page holds is not reconciled in that
+ * direction from its own side.
+ */
+export const BACKFILL_RELATED_PAGE_SIZE = 5;
+
 export const ISSUES_BACKFILL = doc(
   "IssuesBackfill",
   "query",
-  `query IssuesBackfill($teamIds: [ID!]!, $first: Int!, $after: String) {
+  `query IssuesBackfill($teamIds: [ID!]!, $first: Int!, $related: Int!, $after: String) {
   issues(
     first: $first
     after: $after
@@ -422,6 +438,30 @@ export const ISSUES_BACKFILL = doc(
   ) {
     nodes {
       ...IssueFields
+      relations(first: $related) {
+        nodes {
+          id
+          type
+          relatedIssue {
+            id
+          }
+        }
+        pageInfo {
+          hasNextPage
+        }
+      }
+      inverseRelations(first: $related) {
+        nodes {
+          id
+          type
+          issue {
+            id
+          }
+        }
+        pageInfo {
+          hasNextPage
+        }
+      }
     }
     pageInfo {
       hasNextPage
@@ -431,7 +471,7 @@ export const ISSUES_BACKFILL = doc(
 }
 
 ${ISSUE_FIELDS}`,
-  { first: ISSUE_PAGE_SIZE },
+  { first: ISSUE_PAGE_SIZE, related: BACKFILL_RELATED_PAGE_SIZE },
 );
 
 /* ────────────────────────────────────────────────────────────────────────── */
@@ -944,6 +984,11 @@ export const TICK_RELATED_PAGE_SIZE = 5;
  *
  * **Flattened selections.** `labelIds` rather than `labels { nodes }`, `{ id }`
  * rather than an expanded relation: the names are already in the mirror.
+ *
+ * **`pageInfo { hasNextPage }` under both relation directions.** A relation
+ * deleted in Linear has no tombstone; a re-read issue's complete relation
+ * page is what lets `applyIssues` drop the stored rows that are gone, and a
+ * page that was cut short must not be mistaken for one.
  */
 export const TICK = doc(
   "Tick",
@@ -981,6 +1026,9 @@ export const TICK = doc(
             id
           }
         }
+        pageInfo {
+          hasNextPage
+        }
       }
       inverseRelations(first: $issueRelations) {
         nodes {
@@ -989,6 +1037,9 @@ export const TICK = doc(
           issue {
             id
           }
+        }
+        pageInfo {
+          hasNextPage
         }
       }
     }

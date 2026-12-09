@@ -352,6 +352,15 @@ export interface Store extends ThreadWorkStore {
    * what its detail fetch returned. */
   replaceRelations(issueId: string, rows: readonly RelationRow[]): void;
   mergeRelations(rows: readonly RelationRow[]): void;
+  /** Write `rows`, then drop this issue's stored relations that `rows` no
+   *  longer has — one direction at a time, and only a direction the caller
+   *  read to the end. `declared` is what this issue declares (`issue_id`),
+   *  `inverse` what others declare about it (`related_issue_id`). */
+  reconcileRelations(
+    issueId: string,
+    rows: readonly RelationRow[],
+    complete: { readonly declared: boolean; readonly inverse: boolean },
+  ): void;
   relation(id: string): RelationRow | null;
   deleteRelation(id: string): void;
   relationsFor(issueId: string): RelationDetailRow[];
@@ -1925,6 +1934,37 @@ export function createStore(db: Database): Store {
       );
       db.transaction(() => {
         for (const row of rows) statement.run(row);
+      })();
+    },
+
+    reconcileRelations(issueId, rows, complete) {
+      const upsert = db.prepare(
+        `INSERT INTO relation (id, issue_id, related_issue_id, type)
+         VALUES (@id, @issueId, @relatedIssueId, @type)
+         ON CONFLICT(id) DO UPDATE SET
+           issue_id = excluded.issue_id,
+           related_issue_id = excluded.related_issue_id,
+           type = excluded.type`,
+      );
+      // A relation deleted in Linear leaves no tombstone, so absence from a
+      // complete page is the only evidence there is. A page that was cut
+      // short proves nothing about the rows it did not reach, which is why
+      // each direction is swept only on its own say-so. Rows between two
+      // other issues are never in scope.
+      const sweep = (column: "issue_id" | "related_issue_id"): void => {
+        const kept = rows
+          .filter((row) => (column === "issue_id" ? row.issueId : row.relatedIssueId) === issueId)
+          .map((row) => row.id);
+        db.prepare(
+          kept.length === 0
+            ? `DELETE FROM relation WHERE ${column} = ?`
+            : `DELETE FROM relation WHERE ${column} = ? AND id NOT IN (${placeholders(kept.length)})`,
+        ).run(issueId, ...kept);
+      };
+      db.transaction(() => {
+        for (const row of rows) upsert.run(row);
+        if (complete.declared) sweep("issue_id");
+        if (complete.inverse) sweep("related_issue_id");
       })();
     },
 

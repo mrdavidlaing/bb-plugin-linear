@@ -7,6 +7,7 @@ import type {
   IssueDetailNode,
   IssueHistoryNode,
   IssueNode,
+  IssueWithRelationsNode,
   InverseRelationNode,
   RelationNode,
   TickIssueNode,
@@ -285,10 +286,21 @@ export function applyIssues(
       // month resolving to "no such issue".
       store.putPreviousIdentifiers(node.id, node.previousIdentifiers);
     }
-    if (isTickIssue(node)) {
+    if (hasAttachments(node)) {
       store.mergeAttachments(toAttachmentRows(node.id, node.attachments.nodes));
-      store.mergeRelations(
+    }
+    if (hasRelations(node)) {
+      // Reconciled, not merged. A relation removed in Linear has no tombstone
+      // and no row of its own to re-read, so an upsert kept "Blocked by" alive
+      // until somebody opened the issue. The list that re-reads an issue is
+      // the truth about its relations — for each direction it read to the end.
+      store.reconcileRelations(
+        node.id,
         relationRowsFor(node.id, node.relations.nodes, node.inverseRelations.nodes),
+        {
+          declared: readToTheEnd(node.relations),
+          inverse: readToTheEnd(node.inverseRelations),
+        },
       );
     }
   }
@@ -603,8 +615,21 @@ export function applyIssueActivityPage(
   });
 }
 
-function isTickIssue(node: IssueNode): node is TickIssueNode {
-  return "attachments" in node && "relations" in node && "inverseRelations" in node;
+function hasAttachments(node: IssueNode): node is IssueNode & Pick<TickIssueNode, "attachments"> {
+  return "attachments" in node;
+}
+
+/** The tick and the open-issue walk select both relation directions; search
+ *  results and stubs do not, and a missing field is not an empty list. */
+function hasRelations(node: IssueNode): node is IssueWithRelationsNode {
+  return "relations" in node && "inverseRelations" in node;
+}
+
+/** Only an explicit "no next page" licenses a delete. An answer that does not
+ *  say is treated as cut short: keeping a stale row is recoverable, deleting
+ *  a live one on a guess is not. */
+function readToTheEnd(connection: { readonly pageInfo?: { readonly hasNextPage?: boolean } }): boolean {
+  return connection.pageInfo?.hasNextPage === false;
 }
 
 function toAttachmentRows(

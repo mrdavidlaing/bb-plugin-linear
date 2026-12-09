@@ -177,8 +177,10 @@ export interface IssueNode {
   readonly parent: IssueParentRef | null;
 }
 
+/** The open-issue walk. Its nodes also carry both relation directions
+ *  (`IssueWithRelationsNode`), which `applyIssues` reconciles when present. */
 export interface IssuesResult {
-  readonly issues: Connection<IssueNode>;
+  readonly issues: Connection<IssueNode | IssueWithRelationsNode>;
 }
 
 /* ────────────────────────────────────────────────────────────────────────── */
@@ -278,10 +280,15 @@ export interface IssueHistoryNode {
   readonly relationChanges: readonly { readonly identifier: string; readonly type: string }[] | null;
 }
 
-export interface TickIssueNode extends IssueNode {
-  readonly attachments: Connection<AttachmentNode>;
+/** An issue as returned by the list reads that keep relations current return it: the
+ *  tick and the open-issue walk. Ids only, both directions. */
+export interface IssueWithRelationsNode extends IssueNode {
   readonly relations: Connection<RelationNode>;
   readonly inverseRelations: Connection<InverseRelationNode>;
+}
+
+export interface TickIssueNode extends IssueWithRelationsNode {
+  readonly attachments: Connection<AttachmentNode>;
 }
 
 export interface ChildIssueNode {

@@ -166,7 +166,7 @@ describe("pane read document budgets", () => {
       1_984,
       5,
     );
-    expect(estimateComplexity(TICK.source, TICK.pageSizes ?? {})).toBeCloseTo(5_867, 5);
+    expect(estimateComplexity(TICK.source, TICK.pageSizes ?? {})).toBeCloseTo(6_967, 5);
     expect(estimateComplexity(TICK.source, TICK.pageSizes ?? {})).toBeLessThan(
       SELF_IMPOSED_COMPLEXITY_BUDGET,
     );
