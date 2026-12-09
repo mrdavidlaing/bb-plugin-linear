@@ -12,6 +12,7 @@ import {
   ISSUE_DETAIL,
   ISSUE_ACTIVITY_PAGE,
   ISSUE_UPDATE,
+  BACKFILL_RELATED_PAGE_SIZE,
   ISSUES_BACKFILL,
   ISSUES_EXIST,
   EXISTENCE_PAGE_SIZE,
@@ -344,7 +345,12 @@ export const createLinearClient: LinearClientFactory = (session, options) => {
     backfillIssues: (teamIds, after, callOptions) =>
       transport.execute<IssuesResult>(
         ISSUES_BACKFILL,
-        call(callOptions, { teamIds: [...teamIds], first: ISSUE_PAGE_SIZE, after }),
+        call(callOptions, {
+          teamIds: [...teamIds],
+          first: ISSUE_PAGE_SIZE,
+          related: BACKFILL_RELATED_PAGE_SIZE,
+          after,
+        }),
       ),
 
     issuesExist: (ids, callOptions) =>
