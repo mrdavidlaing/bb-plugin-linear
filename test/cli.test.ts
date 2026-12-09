@@ -571,4 +571,29 @@ describe("bb linear", () => {
       projectId: "proj_named",
     });
   });
+
+  it("never lets a write command exit silently with blank output", async () => {
+    const blank = async () => ({ ok: false, message: "   " });
+    const blankOk = async () => ({ ok: true, message: "" });
+    const cases: { argv: string[]; key: keyof CliEnvironment }[] = [
+      { argv: ["create", "Title"], key: "create" },
+      { argv: ["comment", "ENG-1", "Hi"], key: "comment" },
+      { argv: ["set", "ENG-1", "--priority", "1"], key: "set" },
+      { argv: ["relabel", "--from", "Alpha", "--to", "Beta"], key: "relabel" },
+      { argv: ["move", "ENG-1", "started"], key: "move" },
+      { argv: ["assign", "ENG-1", "ada@example.com"], key: "assign" },
+      { argv: ["project-update", "Alpha", "--health", "on-track", "Good"], key: "projectUpdate" },
+      { argv: ["attach", "ENG-1", "https://example.com"], key: "attach" },
+      { argv: ["relate", "ENG-1", "blocks", "ENG-2"], key: "relate" },
+      { argv: ["archive", "ENG-1", "--yes"], key: "archive" },
+    ];
+
+    for (const { argv, key } of cases) {
+      for (const handler of [blank, blankOk]) {
+        const result = await createCliRunner(environment({ [key]: handler }))(argv, CTX);
+        expect(result.exitCode, argv.join(" ")).toBe(1);
+        expect((result.stderr ?? "").trim(), argv.join(" ")).not.toBe("");
+      }
+    }
+  });
 });

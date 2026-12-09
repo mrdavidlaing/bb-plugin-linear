@@ -175,21 +175,33 @@ export function refused(message: string): LinearError {
 
 function summarizeGraphQLErrors(errors: readonly LinearGraphQLError[]): string {
   if (errors.length === 0) return "Linear rejected the request.";
-  const first = errors[0]?.message ?? "Linear rejected the request.";
+  const messages = errors
+    .map((entry) => (typeof entry?.message === "string" ? entry.message.trim() : ""))
+    .filter((message) => message !== "");
+  const first = messages[0] ?? "Linear rejected the request.";
   return errors.length === 1 ? first : `${first} (and ${errors.length - 1} more)`;
 }
 
 /**
- * Turn anything a `catch` can receive into one redacted sentence.
+ * Turn anything a `catch` can receive into one redacted, non-empty sentence.
  *
  * Used at every boundary that renders or logs a failure, so that a stray
- * `throw "string"` or a `TypeError` from a JSON shape assumption is as safe as
- * a `LinearError`.
+ * `throw "string"`, a blank GraphQL error message, or a `TypeError` from a
+ * JSON shape assumption is as safe and visible as a `LinearError`.
  */
 export function describeError(value: unknown): string {
-  if (isLinearError(value)) return value.message;
-  if (value instanceof Error) return redact(value.message || value.name);
-  if (typeof value === "string") return redact(value);
+  if (isLinearError(value)) {
+    const text = value.message.trim();
+    return text === "" ? `Linear request failed (${value.code}).` : text;
+  }
+  if (value instanceof Error) {
+    const text = redact(value.message).trim();
+    return text !== "" ? text : value.name.trim() || "Something went wrong.";
+  }
+  if (typeof value === "string") {
+    const text = redact(value).trim();
+    return text === "" ? "Something went wrong." : text;
+  }
   return "Something went wrong.";
 }
 

@@ -294,6 +294,8 @@ export interface LinearClient {
 export interface CallOptions {
   readonly initiator?: "background" | "user";
   readonly signal?: AbortSignal;
+  /** Opt-in single retry for genuinely idempotent-safe mutations only. */
+  readonly idempotent?: boolean;
 }
 
 export type LinearClientFactory = (
@@ -305,6 +307,7 @@ function call(options: CallOptions | undefined, variables?: Record<string, unkno
   return {
     initiator: options?.initiator ?? "user",
     ...(options?.signal ? { signal: options.signal } : {}),
+    ...(options?.idempotent ? { idempotent: true } : {}),
     ...(variables ? { variables } : {}),
   };
 }
@@ -539,11 +542,14 @@ export const createLinearClient: LinearClientFactory = (session, options) => {
  * hands back nothing has not done what was asked either.
  */
 export function unwrapMutation<T>(
-  payload: { success?: boolean } & Record<string, unknown>,
+  payload: ({ success?: boolean } & Record<string, unknown>) | null | undefined,
   entityKey: string,
   what: string,
 ): T {
-  if (payload.success === false) {
+  if (payload === null || payload === undefined || typeof payload !== "object") {
+    throw mutationFailed(`Linear returned an empty response when trying to ${what}.`);
+  }
+  if (payload.success !== true) {
     throw mutationFailed(`Linear didn't ${what}.`);
   }
   const entity = payload[entityKey];

@@ -84,6 +84,17 @@ describe("describeError", () => {
     expect(describeError(undefined)).toBe("Something went wrong.");
     expect(describeError({ weird: true })).toBe("Something went wrong.");
   });
+
+  it("never returns an empty string for blank errors or empty GraphQL error messages", () => {
+    expect(describeError(queryFailed([{ message: "" }], 200))).toBe("Linear rejected the request.");
+    expect(describeError(queryFailed([{ message: "   " }], 200))).toBe(
+      "Linear rejected the request.",
+    );
+    expect(describeError(new Error("   "))).toBe("Error");
+    expect(describeError("")).toBe("Something went wrong.");
+    expect(describeError("   ")).toBe("Something went wrong.");
+    expect(describeError(mutationFailed("   "))).toBe("Linear request failed (mutation).");
+  });
 });
 
 describe("unwrapMutation", () => {
@@ -92,6 +103,14 @@ describe("unwrapMutation", () => {
     // failure, and the one users report as "sometimes it just doesn't work".
     expect(() => unwrapMutation({ success: false }, "issue", "move that issue")).toThrow(
       /didn't move that issue/,
+    );
+  });
+
+  it("treats a null, undefined or missing-success payload as a failure", () => {
+    expect(() => unwrapMutation(null, "issue", "create that issue")).toThrow(/empty response/);
+    expect(() => unwrapMutation(undefined, "issue", "create that issue")).toThrow(/empty response/);
+    expect(() => unwrapMutation({}, "issue", "create that issue")).toThrow(
+      /didn't create that issue/,
     );
   });
 
