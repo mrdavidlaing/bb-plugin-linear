@@ -10,6 +10,9 @@
 export interface ParsedArgs {
   readonly positional: readonly string[];
   readonly flags: Readonly<Record<string, string | true>>;
+  /** All string values supplied for each flag, in order, so repeatable flags
+   *  like `--label -a --label +b` are preserved instead of overwritten. */
+  readonly flagValues?: Readonly<Record<string, readonly string[]>>;
   /** Anything after a bare `--`, joined. Used by commands that take free text
    *  (`bb linear comment ENG-1 -- text with --dashes in it`). */
   readonly rest: readonly string[];
@@ -30,6 +33,8 @@ export const BOOLEAN_FLAGS: ReadonlySet<string> = new Set([
   "no-move",
   "verbose",
   "wait",
+  "open-only",
+  "dry-run",
 ]);
 
 export function parseArgs(
@@ -38,7 +43,15 @@ export function parseArgs(
 ): ParsedArgs {
   const positional: string[] = [];
   const flags: Record<string, string | true> = {};
+  const flagValues: Record<string, string[]> = {};
   const rest: string[] = [];
+
+  const recordValue = (name: string, value: string): void => {
+    flags[name] = value;
+    const list = flagValues[name];
+    if (list === undefined) flagValues[name] = [value];
+    else list.push(value);
+  };
 
   let index = 0;
   for (; index < argv.length; index += 1) {
@@ -53,7 +66,7 @@ export function parseArgs(
       const body = token.slice(2);
       const equals = body.indexOf("=");
       if (equals !== -1) {
-        flags[body.slice(0, equals)] = body.slice(equals + 1);
+        recordValue(body.slice(0, equals), body.slice(equals + 1));
         continue;
       }
       if (booleanFlags.has(body)) {
@@ -65,7 +78,7 @@ export function parseArgs(
         flags[body] = true;
         continue;
       }
-      flags[body] = next;
+      recordValue(body, next);
       index += 1;
       continue;
     }
@@ -73,12 +86,19 @@ export function parseArgs(
     positional.push(token);
   }
 
-  return { positional, flags, rest };
+  return { positional, flags, flagValues, rest };
 }
 
 export function flagString(args: ParsedArgs, name: string): string | undefined {
   const value = args.flags[name];
   return typeof value === "string" ? value : undefined;
+}
+
+export function flagStrings(args: ParsedArgs, name: string): readonly string[] {
+  const list = args.flagValues?.[name];
+  if (list !== undefined) return list;
+  const single = flagString(args, name);
+  return single === undefined ? [] : [single];
 }
 
 export function flagBoolean(args: ParsedArgs, name: string): boolean {
