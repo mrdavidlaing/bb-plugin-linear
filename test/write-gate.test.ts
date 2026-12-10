@@ -354,6 +354,7 @@ describe("the tool sets agents actually see", () => {
     "linear_comment_react",
     "linear_comment_edit",
     "linear_issue_update",
+    "linear_issue_relabel",
     "linear_issue_create",
     "linear_issue_set_parent",
     "linear_issue_relate",

@@ -50,6 +50,7 @@ function environment(overrides: Partial<CliEnvironment> = {}): CliEnvironment {
     comment: async () => ({ ok: true, message: "Commented on ENG-1." }),
     create: async () => ({ ok: true, message: "Created ENG-2 — A new issue" }),
     set: async () => ({ ok: true, message: "ENG-1: changed priority." }),
+    relabel: async () => ({ ok: true, message: 'Relabeled 1 issue from "a" to "b".' }),
     relate: async () => ({ ok: true, message: "ENG-1 now blocks ENG-2." }),
     issues: async () => ({
       ok: true,
@@ -492,5 +493,82 @@ describe("bb linear", () => {
     const result = await runner(["status"], CTX);
     expect(result.exitCode).toBe(1);
     expect(result.stderr).not.toContain("leakedInAnError");
+  });
+
+  it("parses set --label +name, -name, --label=-name, and repeated --label flags", async () => {
+    let seen: Record<string, unknown> = {};
+    const runner = createCliRunner(
+      environment({
+        set: async (args) => {
+          seen = args as unknown as Record<string, unknown>;
+          return { ok: true, message: "ok" };
+        },
+      }),
+    );
+
+    await runner(["set", "ENG-1", "--label", "-SomeLabel"], CTX);
+    expect(seen["removeLabel"]).toBe("SomeLabel");
+    expect(seen["addLabel"]).toBeUndefined();
+
+    await runner(["set", "ENG-1", "--label=-SomeLabel"], CTX);
+    expect(seen["removeLabel"]).toBe("SomeLabel");
+    expect(seen["addLabel"]).toBeUndefined();
+
+    await runner(["set", "ENG-1", "--label", "+SomeLabel"], CTX);
+    expect(seen["addLabel"]).toBe("SomeLabel");
+    expect(seen["removeLabel"]).toBeUndefined();
+
+    await runner(["set", "ENG-1", "--label", "-Old", "--label", "+New"], CTX);
+    expect(seen["removeLabels"]).toEqual(["Old"]);
+    expect(seen["addLabels"]).toEqual(["New"]);
+
+    const empty = await runner(["set", "ENG-1", "--label", "-"], CTX);
+    expect(empty.exitCode).toBe(1);
+    expect(empty.stderr).toContain("--label needs a label name");
+  });
+
+  it("hands relabel flags over and requires --from and --to", async () => {
+    let seen: Record<string, unknown> = {};
+    const runner = createCliRunner(
+      environment({
+        relabel: async (args) => {
+          seen = args as unknown as Record<string, unknown>;
+          return { ok: true, message: "ok" };
+        },
+      }),
+    );
+
+    const missing = await runner(["relabel", "--from", "Alpha"], CTX);
+    expect(missing.exitCode).toBe(1);
+    expect(missing.stderr).toContain("bb linear relabel --from");
+
+    const okResult = await runner(
+      [
+        "relabel",
+        "--from",
+        "Alpha",
+        "--to",
+        "Beta",
+        "--project",
+        "Roadmap",
+        "--team",
+        "ENG",
+        "--open-only",
+        "--dry-run",
+        "--bb-project",
+        "proj_named",
+      ],
+      CTX,
+    );
+    expect(okResult.exitCode).toBe(0);
+    expect(seen).toEqual({
+      from: "Alpha",
+      to: "Beta",
+      project: "Roadmap",
+      team: "ENG",
+      openOnly: true,
+      dryRun: true,
+      projectId: "proj_named",
+    });
   });
 });

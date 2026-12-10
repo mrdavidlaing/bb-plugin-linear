@@ -417,3 +417,23 @@ checklist maintained in `docs/smoke.md` from M2 on.
   no duplicate issue was available. Triage uses a solid ring and centred dot;
   this is unverified because no triage-enabled team was available. Verify both
   against Linear's DOM with a duplicate issue and a triage-enabled team.
+
+## 2026-12-09 — Label removal, group exclusivity, and bulk relabel
+
+- `bb linear set --label` now parses `+name`, `-name`, and bare `name` (while
+  keeping `--unlabel` working), and supports repeatable `--label` flags. Beat:
+  leaving `--label` add-only while the usage string promised `+name|-name` and
+  forcing removals through an undocumented flag or the Linear web UI.
+- Adding a child of a Linear label group automatically includes any other child
+  of the same group already on the issue in `removedLabelIds` (still never
+  `labelIds`), across CLI, agent tools, and panel RPC, and reports what was
+  replaced. Group membership (`isGroup`, `parentId`) is discovered at runtime
+  from the mirrored labels; no label or group name is ever hard-coded. Beat:
+  letting Linear reject with `labelIds not exclusive child labels` and making
+  every caller manually remove the old sibling first.
+- Bulk `bb linear relabel --from <label> --to <label> [--project <name>]
+  [--team <KEY>] [--open-only] [--dry-run]` and its `agentWrites: "full"` tool
+  `linear_issue_relabel` move every matching issue in one command with the same
+  group-replacement rules and dry-run preview. Beat: ad-hoc per-issue shell
+  loops or opinionated single-purpose roll-forward commands that hard-code
+  specific label names.

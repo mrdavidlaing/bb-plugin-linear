@@ -52,10 +52,12 @@ Writes go to Linear. Two things follow:
 - **Labels are added and removed, never replaced.** `linear_issue_update`
   takes `addLabelIds` and `removeLabelIds`. There is no "set the labels to
   this" and that is on purpose: replacing the set would silently delete a label
-  somebody added while you were thinking.
+  somebody added while you were thinking. When you add a child of a mutually
+  exclusive label group, the plugin automatically removes any other child of
+  the same group already on the issue.
 
 With agent writes set to **Full**, the additional tools are
-`linear_issue_update`, `linear_issue_create`, `linear_issue_set_parent`,
+`linear_issue_update`, `linear_issue_relabel`, `linear_issue_create`, `linear_issue_set_parent`,
 `linear_issue_relate`, `linear_issue_attach`, `linear_project_update_post`,
 `linear_comment_react`, `linear_comment_edit`, and `linear_thread_start`. Comment edits are limited to
 the viewer's own comments. There is deliberately no delete or archive tool.

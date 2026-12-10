@@ -71,6 +71,16 @@ import { threadIssuesFor, createWorkProjector } from "./src/thread-issues.js";
 import { glyphSpec, glyphsForStates, projectGlyphSpec } from "./src/select/glyph.js";
 import { issueDetailText } from "./src/tools-format.js";
 import {
+  findMatchingLabels,
+  formatLabelReplacements,
+  formatRelabelSummary,
+  matchLabel,
+  planIssueRelabel,
+  resolveLabelChanges,
+  type LabelReplacement,
+  type RelabelPlanEntry,
+} from "./src/labels.js";
+import {
   healthLabel,
   issuePlacement,
   matchProject,
@@ -3592,6 +3602,19 @@ export function createPlugin(makeClient: LinearClientFactory = createLinearClien
         const guarded = panelWritableIssue(params.id);
         if ("message" in guarded) return { ok: false, message: guarded.message };
         const issue = guarded.issue;
+        let addLabelIds: readonly string[] | undefined = params.addLabelIds;
+        let removeLabelIds: readonly string[] | undefined = params.removeLabelIds;
+        if (addLabelIds !== undefined || removeLabelIds !== undefined) {
+          const resolved = resolveLabelChanges({
+            currentLabelIds: issue.labelIds,
+            addLabelIds: addLabelIds ?? [],
+            removeLabelIds: removeLabelIds ?? [],
+            teamLabels: store.labels([issue.teamId]),
+          });
+          if (!resolved.ok) return { ok: false, message: resolved.message };
+          addLabelIds = resolved.addLabelIds;
+          removeLabelIds = resolved.removeLabelIds;
+        }
         try {
           await updateIssue(
             mutations,
@@ -3608,10 +3631,8 @@ export function createPlugin(makeClient: LinearClientFactory = createLinearClien
               ...(params.title === undefined ? {} : { title: params.title }),
               ...(params.description === undefined ? {} : { description: params.description }),
               ...(params.parentId === undefined ? {} : { parentId: params.parentId }),
-              ...(params.addLabelIds === undefined ? {} : { addLabelIds: params.addLabelIds }),
-              ...(params.removeLabelIds === undefined
-                ? {}
-                : { removeLabelIds: params.removeLabelIds }),
+              ...(addLabelIds === undefined ? {} : { addLabelIds }),
+              ...(removeLabelIds === undefined ? {} : { removeLabelIds }),
             },
             `${issue.identifier} wasn't changed`,
           );
@@ -4578,18 +4599,38 @@ export function createPlugin(makeClient: LinearClientFactory = createLinearClien
           changed.push("cycle");
         }
 
-        for (const [flag, key] of [
-          [args.addLabel, "addLabelIds"],
-          [args.removeLabel, "removeLabelIds"],
-        ] as const) {
-          if (flag === undefined) continue;
-          const label = store
-            .labels([issue.teamId])
-            .find((entry) => entry.name.toLowerCase() === flag.toLowerCase());
-          if (label === undefined) {
-            return { ok: false, message: `No label called "${flag}" on ${target.team.name}.` };
+        const requestedAdds =
+          args.addLabels ?? (args.addLabel === undefined ? [] : [args.addLabel]);
+        const requestedRemoves =
+          args.removeLabels ?? (args.removeLabel === undefined ? [] : [args.removeLabel]);
+        let replacedLabels: readonly LabelReplacement[] = [];
+
+        if (requestedAdds.length > 0 || requestedRemoves.length > 0) {
+          const teamLabels = store.labels([issue.teamId]);
+          const addIds: string[] = [];
+          const removeIds: string[] = [];
+
+          for (const name of requestedAdds) {
+            const label = matchLabel(teamLabels, name, `on ${target.team.name}`);
+            if ("message" in label) return { ok: false, message: label.message };
+            addIds.push(label.id);
           }
-          patch[key] = [label.id];
+          for (const name of requestedRemoves) {
+            const label = matchLabel(teamLabels, name, `on ${target.team.name}`);
+            if ("message" in label) return { ok: false, message: label.message };
+            removeIds.push(label.id);
+          }
+
+          const resolved = resolveLabelChanges({
+            currentLabelIds: issue.labelIds,
+            addLabelIds: addIds,
+            removeLabelIds: removeIds,
+            teamLabels,
+          });
+          if (!resolved.ok) return { ok: false, message: resolved.message };
+          if (resolved.addLabelIds.length > 0) patch["addLabelIds"] = resolved.addLabelIds;
+          if (resolved.removeLabelIds.length > 0) patch["removeLabelIds"] = resolved.removeLabelIds;
+          replacedLabels = resolved.replaced;
           changed.push("labels");
         }
 
@@ -4619,13 +4660,172 @@ export function createPlugin(makeClient: LinearClientFactory = createLinearClien
 
         try {
           await updateIssue(mutations, issue.id, patch, `${issue.identifier} wasn't changed`);
+          const replacedNote = formatLabelReplacements(replacedLabels);
           return {
             ok: true,
-            message: `${issue.identifier}: changed ${joinSentence([...new Set(changed)])}.`,
+            message: `${issue.identifier}: changed ${joinSentence([...new Set(changed)])}${
+              replacedNote === null ? "" : ` (${replacedNote})`
+            }.`,
           };
         } catch (error) {
           return { ok: false, message: describeError(error) };
         }
+      },
+
+      relabel: async ({ from, to, project, team, openOnly, dryRun, projectId }) => {
+        const current = scopeFor(
+          projectId ?? (await defaultProjectId()) ?? "",
+          store.bindings(),
+        );
+        if (current.writeTeamIds.length === 0) {
+          return {
+            ok: false,
+            message:
+              current.readTeamIds.length === 0
+                ? "No bb project is bound to a Linear team. Run: bb linear bind <TEAM-KEY> --project <id>"
+                : "This bb project has no writable Linear teams.",
+          };
+        }
+
+        let targetTeamIds = current.writeTeamIds;
+        if (team !== undefined) {
+          const lowered = team.toLowerCase();
+          const matched = current.writeTeamIds
+            .map((id) => store.team(id))
+            .filter((entry): entry is NonNullable<typeof entry> => entry !== null)
+            .filter(
+              (entry) =>
+                entry.key.toLowerCase() === lowered || entry.name.toLowerCase() === lowered,
+            );
+          if (matched.length === 0) {
+            return {
+              ok: false,
+              message: `No writable team matching "${team}" is bound to this project.`,
+            };
+          }
+          targetTeamIds = matched.map((entry) => entry.id);
+        }
+
+        let linearProject: ReturnType<typeof store.projects>[number] | null = null;
+        if (project !== undefined) {
+          const chosen = matchProject(
+            store.projects(targetTeamIds),
+            project,
+            "among the bound teams' projects",
+          );
+          if ("message" in chosen) return { ok: false, message: chosen.message };
+          linearProject = chosen;
+        }
+
+        const scopeLabels = store.labels(targetTeamIds);
+        const fromMatches = findMatchingLabels(scopeLabels, from, "on the bound teams");
+        if ("message" in fromMatches) return { ok: false, message: fromMatches.message };
+        const toMatches = findMatchingLabels(scopeLabels, to, "on the bound teams");
+        if ("message" in toMatches) return { ok: false, message: toMatches.message };
+
+        const fromIds = new Set(fromMatches.map((entry) => entry.id));
+        if (toMatches.every((entry) => fromIds.has(entry.id))) {
+          return {
+            ok: false,
+            message: `--from and --to name the same label ("${fromMatches[0]!.name}").`,
+          };
+        }
+
+        const issues = store.queryIssues({
+          teamIds: targetTeamIds,
+          labelIds: fromMatches.map((entry) => entry.id),
+          ...(linearProject === null ? {} : { projectIds: [linearProject.id] }),
+          includeCompleted: !openOnly,
+          sort: "updated",
+          limit: 500,
+        });
+
+        const plan: RelabelPlanEntry[] = [];
+        for (const issue of issues) {
+          const teamLabels = store.labels([issue.teamId]);
+          const fromLabel =
+            teamLabels.find((entry) => fromIds.has(entry.id) && issue.labelIds.includes(entry.id)) ??
+            null;
+          if (fromLabel === null) continue;
+          const teamRow = store.team(issue.teamId);
+          const toLabel = matchLabel(
+            teamLabels,
+            to,
+            `on ${teamRow?.name ?? "that team"}`,
+          );
+          if ("message" in toLabel) return { ok: false, message: toLabel.message };
+          if (toLabel.id === fromLabel.id) continue;
+
+          const entry = planIssueRelabel({
+            issue,
+            fromLabel,
+            toLabel,
+            teamLabels,
+          });
+          if ("message" in entry) return { ok: false, message: entry.message };
+          plan.push(entry);
+        }
+
+        if (dryRun || plan.length === 0) {
+          return {
+            ok: true,
+            message: formatRelabelSummary({
+              fromName: fromMatches[0]!.name,
+              toName: toMatches[0]!.name,
+              dryRun,
+              openOnly,
+              projectName: linearProject?.name ?? null,
+              entries: plan,
+            }),
+          };
+        }
+
+        const completed: RelabelPlanEntry[] = [];
+        for (const entry of plan) {
+          try {
+            await updateIssue(
+              mutations,
+              entry.issue.id,
+              {
+                ...(entry.addLabelIds.length > 0 ? { addLabelIds: entry.addLabelIds } : {}),
+                ...(entry.removeLabelIds.length > 0
+                  ? { removeLabelIds: entry.removeLabelIds }
+                  : {}),
+              },
+              `${entry.issue.identifier} wasn't relabeled`,
+            );
+            completed.push(entry);
+          } catch (error) {
+            const reason = describeError(error);
+            if (completed.length === 0) {
+              return { ok: false, message: reason };
+            }
+            const partial = formatRelabelSummary({
+              fromName: fromMatches[0]!.name,
+              toName: toMatches[0]!.name,
+              dryRun: false,
+              openOnly,
+              projectName: linearProject?.name ?? null,
+              entries: completed,
+            });
+            return {
+              ok: false,
+              message: `${partial}\nStopped at ${entry.issue.identifier}: ${reason}`,
+            };
+          }
+        }
+
+        return {
+          ok: true,
+          message: formatRelabelSummary({
+            fromName: fromMatches[0]!.name,
+            toName: toMatches[0]!.name,
+            dryRun: false,
+            openOnly,
+            projectName: linearProject?.name ?? null,
+            entries: completed,
+          }),
+        };
       },
 
       /**

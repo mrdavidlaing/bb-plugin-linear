@@ -18,6 +18,16 @@ import {
   type MutationDeps,
 } from "./mutations.js";
 import {
+  findMatchingLabels,
+  formatLabelReplacements,
+  formatRelabelSummary,
+  matchLabel,
+  planIssueRelabel,
+  resolveLabelChanges,
+  type LabelReplacement,
+  type RelabelPlanEntry,
+} from "./labels.js";
+import {
   PROJECT_HEALTHS,
   healthLabel,
   issuePlacement,
@@ -165,6 +175,7 @@ const WRITE_TOOLS = [
   "linear_comment_react",
   "linear_comment_edit",
   "linear_issue_update",
+  "linear_issue_relabel",
   "linear_issue_create",
   "linear_issue_set_parent",
   "linear_issue_relate",
@@ -940,6 +951,24 @@ export function registerTools(bb: BbPluginApi, deps: ToolDeps): void {
         }
       }
 
+      let addLabelIds: readonly string[] | undefined = params.addLabelIds;
+      let removeLabelIds: readonly string[] | undefined = params.removeLabelIds;
+      let replacedLabels: readonly LabelReplacement[] = [];
+      if (addLabelIds !== undefined || removeLabelIds !== undefined) {
+        const resolved = resolveLabelChanges({
+          currentLabelIds: row.labelIds,
+          addLabelIds: addLabelIds ?? [],
+          removeLabelIds: removeLabelIds ?? [],
+          teamLabels: deps.store.labels([row.teamId]),
+        });
+        if (!resolved.ok) {
+          return { content: [{ type: "text", text: resolved.message }], isError: true };
+        }
+        addLabelIds = resolved.addLabelIds;
+        removeLabelIds = resolved.removeLabelIds;
+        replacedLabels = resolved.replaced;
+      }
+
       try {
         await updateIssue(
           deps.mutations,
@@ -955,18 +984,201 @@ export function registerTools(bb: BbPluginApi, deps: ToolDeps): void {
             ...(params.cycleId === undefined ? {} : { cycleId: params.cycleId }),
             ...(params.title === undefined ? {} : { title: params.title }),
             ...(params.description === undefined ? {} : { description: params.description }),
-            ...(params.addLabelIds === undefined ? {} : { addLabelIds: params.addLabelIds }),
-            ...(params.removeLabelIds === undefined
-              ? {}
-              : { removeLabelIds: params.removeLabelIds }),
+            ...(addLabelIds === undefined ? {} : { addLabelIds }),
+            ...(removeLabelIds === undefined ? {} : { removeLabelIds }),
           },
           `Couldn't update ${row.identifier}`,
         );
         const updated = deps.store.issue(row.id) ?? row;
-        return changeSummary(updated, context([row.teamId], [updated]), changed);
+        const summary = changeSummary(updated, context([row.teamId], [updated]), changed);
+        const replacedNote = formatLabelReplacements(replacedLabels);
+        return replacedNote === null ? summary : `${summary} (${replacedNote}.)`;
       } catch (error) {
         return { content: [{ type: "text", text: describeError(error) }], isError: true };
       }
+    },
+  });
+
+  bb.agents.registerTool({
+    name: "linear_issue_relabel",
+    description:
+      "Move every matching Linear issue from one label to another, replacing any conflicting child of a label group automatically. Supports filtering to a project, a team, or open issues only, and supports a dry run.",
+    parameters: z.object({
+      fromLabel: z
+        .string()
+        .min(1)
+        .describe("Label name or id to move issues from (from linear_team_context)."),
+      toLabel: z
+        .string()
+        .min(1)
+        .describe("Label name or id to move issues to (from linear_team_context)."),
+      project: z
+        .string()
+        .optional()
+        .describe("Limit to issues in this Linear project (name, distinctive fragment, or id)."),
+      teamKey: z
+        .string()
+        .optional()
+        .describe("Limit to one bound writable team (key or full name)."),
+      openOnly: z
+        .boolean()
+        .optional()
+        .default(false)
+        .describe("When true, skip completed and canceled issues."),
+      dryRun: z
+        .boolean()
+        .optional()
+        .default(false)
+        .describe("When true, list matching issues without writing to Linear."),
+    }),
+    presentation: {
+      label: {
+        pending: "Relabelling Linear issues",
+        completed: "Relabelled Linear issues",
+      },
+    },
+    execute: async ({ fromLabel, toLabel, project, teamKey, openOnly, dryRun }, ctx) => {
+      const current = scope(ctx.projectId);
+      if (current.writeTeamIds.length === 0) {
+        return {
+          content: [{ type: "text", text: "This bb project has no writable Linear teams." }],
+          isError: true,
+        };
+      }
+
+      const targetTeamIds =
+        teamKey === undefined ? current.writeTeamIds : [resolveTeam(current, teamKey, "write").id];
+
+      let linearProject: ProjectRow | null = null;
+      if (project !== undefined) {
+        const chosen = matchProject(
+          deps.store.projects(targetTeamIds),
+          project,
+          "among the bound teams' projects",
+        );
+        if ("message" in chosen) {
+          return { content: [{ type: "text", text: chosen.message }], isError: true };
+        }
+        linearProject = chosen;
+      }
+
+      const scopeLabels = deps.store.labels(targetTeamIds);
+      const fromMatches = findMatchingLabels(scopeLabels, fromLabel, "on the bound teams", {
+        byId: true,
+      });
+      if ("message" in fromMatches) {
+        return { content: [{ type: "text", text: fromMatches.message }], isError: true };
+      }
+      const toMatches = findMatchingLabels(scopeLabels, toLabel, "on the bound teams", {
+        byId: true,
+      });
+      if ("message" in toMatches) {
+        return { content: [{ type: "text", text: toMatches.message }], isError: true };
+      }
+
+      const fromIds = new Set(fromMatches.map((entry) => entry.id));
+      if (toMatches.every((entry) => fromIds.has(entry.id))) {
+        return {
+          content: [{
+            type: "text",
+            text: `fromLabel and toLabel name the same label ("${fromMatches[0]!.name}").`,
+          }],
+          isError: true,
+        };
+      }
+
+      const issues = deps.store.queryIssues({
+        teamIds: targetTeamIds,
+        labelIds: fromMatches.map((entry) => entry.id),
+        ...(linearProject === null ? {} : { projectIds: [linearProject.id] }),
+        includeCompleted: !openOnly,
+        sort: "updated",
+        limit: 500,
+      });
+
+      const plan: RelabelPlanEntry[] = [];
+      for (const issue of issues) {
+        const teamLabels = deps.store.labels([issue.teamId]);
+        const matchedFrom =
+          teamLabels.find((entry) => fromIds.has(entry.id) && issue.labelIds.includes(entry.id)) ??
+          null;
+        if (matchedFrom === null) continue;
+        const teamRow = deps.store.team(issue.teamId);
+        const matchedTo = matchLabel(
+          teamLabels,
+          toLabel,
+          `on ${teamRow?.name ?? "that team"}`,
+          { byId: true },
+        );
+        if ("message" in matchedTo) {
+          return { content: [{ type: "text", text: matchedTo.message }], isError: true };
+        }
+        if (matchedTo.id === matchedFrom.id) continue;
+
+        const entry = planIssueRelabel({
+          issue,
+          fromLabel: matchedFrom,
+          toLabel: matchedTo,
+          teamLabels,
+        });
+        if ("message" in entry) {
+          return { content: [{ type: "text", text: entry.message }], isError: true };
+        }
+        plan.push(entry);
+      }
+
+      if (dryRun || plan.length === 0) {
+        return formatRelabelSummary({
+          fromName: fromMatches[0]!.name,
+          toName: toMatches[0]!.name,
+          dryRun,
+          openOnly,
+          projectName: linearProject?.name ?? null,
+          entries: plan,
+        });
+      }
+
+      const completed: RelabelPlanEntry[] = [];
+      for (const entry of plan) {
+        try {
+          await updateIssue(
+            deps.mutations,
+            entry.issue.id,
+            {
+              ...(entry.addLabelIds.length > 0 ? { addLabelIds: entry.addLabelIds } : {}),
+              ...(entry.removeLabelIds.length > 0 ? { removeLabelIds: entry.removeLabelIds } : {}),
+            },
+            `Couldn't relabel ${entry.issue.identifier}`,
+          );
+          completed.push(entry);
+        } catch (error) {
+          const reason = describeError(error);
+          if (completed.length === 0) {
+            return { content: [{ type: "text", text: reason }], isError: true };
+          }
+          const partial = formatRelabelSummary({
+            fromName: fromMatches[0]!.name,
+            toName: toMatches[0]!.name,
+            dryRun: false,
+            openOnly,
+            projectName: linearProject?.name ?? null,
+            entries: completed,
+          });
+          return {
+            content: [{ type: "text", text: `${partial}\nStopped at ${entry.issue.identifier}: ${reason}` }],
+            isError: true,
+          };
+        }
+      }
+
+      return formatRelabelSummary({
+        fromName: fromMatches[0]!.name,
+        toName: toMatches[0]!.name,
+        dryRun: false,
+        openOnly,
+        projectName: linearProject?.name ?? null,
+        entries: completed,
+      });
     },
   });
 

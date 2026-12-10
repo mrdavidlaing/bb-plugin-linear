@@ -1,14 +1,14 @@
 import { WORK_ACTIONS, type WorkAction } from "./store/thread-work.js";
 import type { PluginCliCommandInfo, PluginCliContext, PluginCliResult } from "@get-bb/plugin-sdk";
-import { flagBoolean, parseArgs, type ParsedArgs } from "./cli-args.js";
+import { flagBoolean, flagString, flagStrings, parseArgs, type ParsedArgs } from "./cli-args.js";
 import { fail, json, ok, table } from "./cli-format.js";
+import { parseLabelSpec } from "./labels.js";
 import { describeError } from "./linear/errors.js";
 import { renderDoctor, renderStatus, type DoctorCheck, type StatusReport } from "./select/status.js";
 import type { BudgetSnapshot } from "./linear/budget.js";
 import { formatClock, pluralize } from "./format.js";
 import type { SyncProfile } from "./settings.js";
 import type { BindingRole, TeamRow } from "./store/rows.js";
-import { flagString } from "./cli-args.js";
 
 /**
  * `bb linear`.
@@ -134,10 +134,21 @@ export interface CliEnvironment {
     title: string | undefined;
     addLabel: string | undefined;
     removeLabel: string | undefined;
+    addLabels?: readonly string[];
+    removeLabels?: readonly string[];
     /** The whole new description, or `none` to clear it. */
     description: string | undefined;
     /** An identifier to file the issue under, or `none` to clear its parent. */
     parent: string | undefined;
+    projectId: string | undefined;
+  }): Promise<{ ok: boolean; message: string }>;
+  relabel(args: {
+    from: string;
+    to: string;
+    project: string | undefined;
+    team: string | undefined;
+    openOnly: boolean;
+    dryRun: boolean;
     projectId: string | undefined;
   }): Promise<{ ok: boolean; message: string }>;
   /** One Linear project in full, or every project when no name is given. */
@@ -268,6 +279,12 @@ export const CLI_COMMANDS: readonly PluginCliCommandInfo[] = [
       "bb linear set <ENG-123> [--priority 0-4] [--estimate <n>] [--due YYYY-MM-DD|none] [--project <name|none>] [--milestone <name|none>] [--cycle <name|none>] [--title <text>] [--description <text|none>] [--label +name|-name] [--parent <ENG-123|none>] [--bb-project <id>]",
   },
   {
+    name: "relabel",
+    summary: "Move every matching issue from one label to another, with optional dry run",
+    usage:
+      "bb linear relabel --from <label> --to <label> [--project <name>] [--team <KEY>] [--open-only] [--dry-run] [--bb-project <id>]",
+  },
+  {
     name: "project",
     summary:
       "Read one Linear project — its milestones, health and latest status update — or list them all",
@@ -341,6 +358,7 @@ const USAGE = `bb linear — Linear issues, and the bb threads and pull requests
   bb linear set <ENG-123> --priority 1   Change anything else about it
   bb linear set <ENG-123> --parent <ENG-42>  File it under another issue
   bb linear set <ENG-123> --milestone <name>  Put it in a milestone of its project
+  bb linear relabel --from <a> --to <b> [--open-only] [--dry-run]  Bulk relabel matching issues
   bb linear project [<name>]    A project's milestones, health and latest update
   bb linear project-update <name> --health at-risk <text…>  Post a status update
   bb linear relate <ENG-123> blocks <ENG-456>  Relate two issues
@@ -628,6 +646,23 @@ export function createCliRunner(env: CliEnvironment): CliRunner {
           if (identifier === undefined) {
             return fail("Which issue? bb linear set <ENG-123> --priority 1");
           }
+          const addLabels: string[] = [];
+          const removeLabels: string[] = [];
+          if (args.flags["label"] === true) {
+            return fail("--label needs a label name (+name or -name).");
+          }
+          for (const raw of flagStrings(args, "label")) {
+            const parsed = parseLabelSpec(raw);
+            if (parsed === null) {
+              return fail("--label needs a label name (+name or -name).");
+            }
+            if (parsed.action === "add") addLabels.push(parsed.name);
+            else removeLabels.push(parsed.name);
+          }
+          for (const raw of flagStrings(args, "unlabel")) {
+            const trimmed = raw.trim();
+            if (trimmed !== "") removeLabels.push(trimmed);
+          }
           const result = await env.set({
             identifier,
             priority: flagString(args, "priority"),
@@ -637,8 +672,10 @@ export function createCliRunner(env: CliEnvironment): CliRunner {
             milestone: flagString(args, "milestone"),
             cycle: flagString(args, "cycle"),
             title: flagString(args, "title"),
-            addLabel: flagString(args, "label"),
-            removeLabel: flagString(args, "unlabel"),
+            addLabel: addLabels[0],
+            removeLabel: removeLabels[0],
+            ...(addLabels.length > 0 ? { addLabels } : {}),
+            ...(removeLabels.length > 0 ? { removeLabels } : {}),
             // A bare `--description` is passed on as empty so it is refused by
             // name, not answered with "nothing to change".
             description:
@@ -650,6 +687,26 @@ export function createCliRunner(env: CliEnvironment): CliRunner {
             // no team binding, and every `--project` came back "No issue".
             // `--bb-project` names the bb project when there is no folder or
             // thread to infer it from.
+            projectId: flagString(args, "bb-project") ?? ctx.projectId,
+          });
+          return result.ok ? ok(`${result.message}\n`) : fail(`${result.message}\n`);
+        }
+
+        case "relabel": {
+          const from = flagString(args, "from");
+          const to = flagString(args, "to");
+          if (from === undefined || from.trim() === "" || to === undefined || to.trim() === "") {
+            return fail(
+              "bb linear relabel --from <label> --to <label> [--project <name>] [--team <KEY>] [--open-only] [--dry-run]",
+            );
+          }
+          const result = await env.relabel({
+            from: from.trim(),
+            to: to.trim(),
+            project: flagString(args, "project"),
+            team: flagString(args, "team"),
+            openOnly: flagBoolean(args, "open-only"),
+            dryRun: flagBoolean(args, "dry-run"),
             projectId: flagString(args, "bb-project") ?? ctx.projectId,
           });
           return result.ok ? ok(`${result.message}\n`) : fail(`${result.message}\n`);
