@@ -1,7 +1,7 @@
 import { WORK_ACTIONS, type WorkAction } from "./store/thread-work.js";
 import type { PluginCliCommandInfo, PluginCliContext, PluginCliResult } from "@get-bb/plugin-sdk";
 import { flagBoolean, flagString, flagStrings, parseArgs, type ParsedArgs } from "./cli-args.js";
-import { fail, json, ok, table } from "./cli-format.js";
+import { fail, json, ok, table, type CliResult } from "./cli-format.js";
 import { parseLabelSpec } from "./labels.js";
 import { describeError } from "./linear/errors.js";
 import { renderDoctor, renderStatus, type DoctorCheck, type StatusReport } from "./select/status.js";
@@ -243,13 +243,13 @@ export const CLI_COMMANDS: readonly PluginCliCommandInfo[] = [
     name: "create",
     summary: "Create an issue in the bound team",
     usage:
-      "bb linear create <title…> [--description <text>] [--team <KEY>] [--assignee me] [--priority 0-4] [--label <name,name>] [--state <name|type>] [--parent <ENG-123>] [--project <name>] [--milestone <name>] [--bb-project <id>]",
+      "bb linear create <title…> [--description <text>] [--team <KEY>] [--assignee <me|@name|email|name>] [--priority 0-4] [--label <name,name>] [--state <name|type>] [--parent <ENG-123>] [--project <name>] [--milestone <name>] [--bb-project <id>]",
   },
   {
     name: "issues",
     summary: "List the bound teams' issues, filtered",
     usage:
-      "bb linear issues [--state <type|name>] [--assignee me|none|@name] [--team <KEY>] [--limit <n>] [--json]",
+      "bb linear issues [--state <type|name>] [--assignee me|none|@name|email|name] [--team <KEY>] [--limit <n>] [--json]",
   },
   {
     name: "attach",
@@ -269,7 +269,7 @@ export const CLI_COMMANDS: readonly PluginCliCommandInfo[] = [
   {
     name: "assign",
     summary: "Assign an issue to yourself, to someone else, or to nobody",
-    usage: "bb linear assign <ENG-123> <me|@name|none>",
+    usage: "bb linear assign <ENG-123> <me|@name|email|name|none>",
   },
   {
     name: "set",
@@ -411,6 +411,20 @@ function projectId(args: ParsedArgs, ctx: PluginCliContext): string | undefined 
   return flagString(args, "project") ?? ctx.projectId;
 }
 
+/**
+ * Shape a write command's answer so no write can ever fail silently or exit 0
+ * with blank output.
+ */
+function writeResult(
+  result: { ok: boolean; message: string },
+  fallbackFailure: string,
+): CliResult {
+  const message = result.message.trim();
+  if (!result.ok) return fail(message === "" ? fallbackFailure : result.message);
+  if (message === "") return fail(fallbackFailure);
+  return ok(`${result.message.trimEnd()}\n`);
+}
+
 export function createCliRunner(env: CliEnvironment): CliRunner {
   return async (argv, ctx) => {
     const args = parseArgs(argv);
@@ -534,7 +548,7 @@ export function createCliRunner(env: CliEnvironment): CliRunner {
             title,
             description: flagString(args, "description"),
             team: flagString(args, "team"),
-            assignee: flagString(args, "assignee"),
+            assignee: args.flags["assignee"] === true ? "" : flagString(args, "assignee"),
             priority: priority === undefined ? undefined : readPriority(priority),
             labels: flagString(args, "label")
               ?.split(",")
@@ -548,18 +562,18 @@ export function createCliRunner(env: CliEnvironment): CliRunner {
             milestone: flagString(args, "milestone"),
             projectId: flagString(args, "bb-project") ?? ctx.projectId,
           });
-          return result.ok ? ok(`${result.message}\n`) : fail(`${result.message}\n`);
+          return writeResult(result, "Couldn't create that issue.");
         }
 
         case "issues": {
           const result = await env.issues({
             state: flagString(args, "state"),
-            assignee: flagString(args, "assignee"),
+            assignee: args.flags["assignee"] === true ? "" : flagString(args, "assignee"),
             team: flagString(args, "team"),
             limit: readLimit(flagString(args, "limit")),
             projectId: projectId(args, ctx),
           });
-          if (!result.ok) return fail(`${result.message ?? "Could not list issues."}\n`);
+          if (!result.ok) return fail(result.message ?? "Could not list issues.");
           if (wantsJson) {
             return ok(json({ issues: result.rows }));
           }
@@ -581,7 +595,7 @@ export function createCliRunner(env: CliEnvironment): CliRunner {
             title: flagString(args, "title"),
             projectId: projectId(args, ctx),
           });
-          return result.ok ? ok(`${result.message}\n`) : fail(`${result.message}\n`);
+          return writeResult(result, "Couldn't attach that link.");
         }
 
         case "archive": {
@@ -597,7 +611,7 @@ export function createCliRunner(env: CliEnvironment): CliRunner {
             confirmed: flagBoolean(args, "yes"),
             projectId: projectId(args, ctx),
           });
-          return result.ok ? ok(`${result.message}\n`) : fail(`${result.message}\n`);
+          return writeResult(result, "Couldn't archive that issue.");
         }
 
         case "issue": {
@@ -624,21 +638,21 @@ export function createCliRunner(env: CliEnvironment): CliRunner {
             state,
             projectId: projectId(args, ctx),
           });
-          return result.ok ? ok(`${result.message}\n`) : fail(result.message);
+          return writeResult(result, "Couldn't move that issue.");
         }
 
         case "assign": {
           const identifier = args.positional[1];
-          const who = args.positional[2];
-          if (identifier === undefined || who === undefined) {
-            return fail("bb linear assign <ENG-123> <me|@name|none>");
+          const who = args.positional.slice(2).join(" ") || args.rest.join(" ");
+          if (identifier === undefined || who.trim() === "") {
+            return fail("bb linear assign <ENG-123> <me|@name|email|name|none>");
           }
           const result = await env.assign({
             identifier,
             who,
             projectId: projectId(args, ctx),
           });
-          return result.ok ? ok(`${result.message}\n`) : fail(result.message);
+          return writeResult(result, "Couldn't assign that issue.");
         }
 
         case "set": {
@@ -689,7 +703,7 @@ export function createCliRunner(env: CliEnvironment): CliRunner {
             // thread to infer it from.
             projectId: flagString(args, "bb-project") ?? ctx.projectId,
           });
-          return result.ok ? ok(`${result.message}\n`) : fail(`${result.message}\n`);
+          return writeResult(result, "Couldn't update that issue.");
         }
 
         case "relabel": {
@@ -709,7 +723,7 @@ export function createCliRunner(env: CliEnvironment): CliRunner {
             dryRun: flagBoolean(args, "dry-run"),
             projectId: flagString(args, "bb-project") ?? ctx.projectId,
           });
-          return result.ok ? ok(`${result.message}\n`) : fail(`${result.message}\n`);
+          return writeResult(result, "Couldn't relabel those issues.");
         }
 
         case "project": {
@@ -742,7 +756,7 @@ export function createCliRunner(env: CliEnvironment): CliRunner {
             body,
             projectId: flagString(args, "bb-project") ?? ctx.projectId,
           });
-          return result.ok ? ok(`${result.message}\n`) : fail(`${result.message}\n`);
+          return writeResult(result, "Couldn't post that project update.");
         }
 
         case "relate": {
@@ -756,7 +770,7 @@ export function createCliRunner(env: CliEnvironment): CliRunner {
             related,
             projectId: projectId(args, ctx),
           });
-          return result.ok ? ok(`${result.message}\n`) : fail(`${result.message}\n`);
+          return writeResult(result, "Couldn't relate those issues.");
         }
 
         case "comment": {
@@ -773,7 +787,7 @@ export function createCliRunner(env: CliEnvironment): CliRunner {
             body,
             projectId: projectId(args, ctx),
           });
-          return result.ok ? ok(`${result.message}\n`) : fail(result.message);
+          return writeResult(result, "Couldn't post that comment.");
         }
 
         case "forget": {

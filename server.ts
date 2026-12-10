@@ -99,6 +99,7 @@ import {
   relationCreateInput,
   searchIssuesForPicker,
 } from "./src/pane-write.js";
+import { resolveAssignee } from "./src/members.js";
 import { registerMentionProviders } from "./src/mentions.js";
 import { issueNeedsRefresh, registerTools } from "./src/tools.js";
 import { fetchLinearImage, resolveImageAccess } from "./src/image-proxy.js";
@@ -4421,22 +4422,15 @@ export function createPlugin(makeClient: LinearClientFactory = createLinearClien
         const target = await resolveForWrite(identifier, projectId);
         if ("message" in target) return { ok: false, message: target.message };
 
-        let assigneeId: string | null = null;
-        let assigneeName = "nobody";
-        if (who !== "none") {
-          const needle = who.replace(/^@/, "").toLowerCase();
-          const member =
-            who === "me"
-              ? store.viewer([target.issue.teamId])
-              : (store.assignableMembers([target.issue.teamId]).find(
-                  (entry) =>
-                    entry.displayName.toLowerCase() === needle ||
-                    entry.name.toLowerCase() === needle,
-                ) ?? null);
-          if (member === null) return { ok: false, message: `No member called ${who}.` };
-          assigneeId = member.id;
-          assigneeName = member.displayName;
-        }
+        const resolved = resolveAssignee({
+          wanted: who,
+          members: store.assignableMembers([target.issue.teamId]),
+          viewer: store.viewer([target.issue.teamId]),
+          allowNone: true,
+        });
+        if (resolved.kind === "error") return { ok: false, message: resolved.message };
+        const assigneeId = resolved.kind === "member" ? resolved.member.id : null;
+        const assigneeName = resolved.kind === "member" ? resolved.member.displayName : "nobody";
 
         try {
           await updateIssue(
@@ -5136,13 +5130,29 @@ export function createPlugin(makeClient: LinearClientFactory = createLinearClien
           milestoneId = chosen.id;
         }
 
-        const viewer = store.viewer([target.id]);
+        // Before the create, like every other flag: an issue filed unassigned
+        // when the caller asked for an assignee looks like it worked.
+        let assigneeId: string | undefined;
+        if (assignee !== undefined) {
+          const resolved = resolveAssignee({
+            wanted: assignee,
+            members: store.assignableMembers([target.id]),
+            viewer: store.viewer([target.id]),
+          });
+          if (resolved.kind === "error") {
+            return { ok: false, message: `${resolved.message} Nothing was created.` };
+          }
+          if (resolved.kind === "member") {
+            assigneeId = resolved.member.id;
+          }
+        }
+
         try {
           const issue = await createIssue(mutations, clientForTeam, {
             teamId: target.id,
             title,
             ...(description === undefined ? {} : { description }),
-            ...(assignee === "me" && viewer !== null ? { assigneeId: viewer.id } : {}),
+            ...(assigneeId === undefined ? {} : { assigneeId }),
             ...(priority === undefined ? {} : { priority }),
             ...(labelIds.length === 0 ? {} : { labelIds }),
             ...(stateId === undefined ? {} : { stateId }),
@@ -5222,22 +5232,44 @@ export function createPlugin(makeClient: LinearClientFactory = createLinearClien
           };
         }
 
+        const normalizedAssignee = assignee?.trim().toLowerCase();
+        let assigneeIds: string[] | undefined;
+        let onlyUnassigned = false;
+        if (assignee !== undefined) {
+          if (normalizedAssignee === "none") {
+            onlyUnassigned = true;
+          } else if (normalizedAssignee === "me") {
+            assigneeIds = viewers.map((viewer) => viewer.id);
+          } else {
+            const resolved = resolveAssignee({
+              wanted: assignee,
+              members: store.members(teamIds),
+              viewer: store.viewer(teamIds),
+            });
+            if (resolved.kind === "error") {
+              return { ok: false, rows: [], message: resolved.message };
+            }
+            if (resolved.kind === "member") {
+              assigneeIds = [resolved.member.id];
+            }
+          }
+        }
+
         const rows =
-          assignee === "me" && viewers.length === 0
+          assigneeIds !== undefined && assigneeIds.length === 0
             ? []
             : store.queryIssues({
                 teamIds,
                 ...(stateIds === undefined ? {} : { stateIds }),
-                ...(assignee === "me"
-                  ? { assigneeIds: viewers.map((viewer) => viewer.id) }
-                  : {}),
+                ...(assigneeIds === undefined ? {} : { assigneeIds }),
                 includeCompleted: true,
                 sort: "updated",
                 limit,
               });
 
-        const filtered =
-          assignee === "none" ? rows.filter((row) => row.assigneeId === null) : rows;
+        const filtered = onlyUnassigned
+          ? rows.filter((row) => row.assigneeId === null)
+          : rows;
 
         const members = new Map(
           store

@@ -437,3 +437,25 @@ checklist maintained in `docs/smoke.md` from M2 on.
   group-replacement rules and dry-run preview. Beat: ad-hoc per-issue shell
   loops or opinionated single-purpose roll-forward commands that hard-code
   specific label names.
+
+## 2026-12-09 — CLI write reliability and assignee resolution
+
+- Every CLI write command (`create`, `comment`, `set`, `relabel`, `move`,
+  `assign`, `project-update`, `attach`, `relate`, `archive`) guarantees a
+  non-empty error and non-zero exit on failure, and rejects empty/blank success
+  output, missing `success: true`, null mutation payloads, or a created issue
+  lacking an identifier. Beat: assuming `describeError` and `unwrapMutation`
+  could never yield an empty string or pass a malformed payload, which let
+  transient failures surface as silent exits.
+- Mutations stay non-retrying by default in the transport, with an explicit
+  `idempotent: true` opt-in for a single bounded retry on transient network/5xx
+  failures — enabled only for idempotent-safe writes (issue updates including
+  relabel, archive, URL attach, comment edits, and client-UUID comments and
+  project updates) and never for `issueCreate`. Beat: never retrying any
+  mutation (every transient `fetch failed` drops a comment) and blind retries
+  on all mutations (retrying `issueCreate` risks duplicate issues).
+- Assignee resolution (`src/members.ts`) accepts `me`, email address,
+  `@handle`/display name, or full name everywhere the CLI takes an assignee
+  (`assign`, `create --assignee`, `issues --assignee`), refusing misses and
+  ambiguities before any write. Beat: handle-only `find()` on `assign` and
+  silently ignoring non-`me` assignees on `create` and `issues`.

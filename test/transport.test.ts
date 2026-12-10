@@ -140,6 +140,57 @@ describe("error classification", () => {
     expect(fake.requests).toHaveLength(1);
   });
 
+  it("retries an explicitly idempotent mutation once on transient network failure", async () => {
+    const { transport, fake } = transportWith([
+      { throws: Object.assign(new Error("fetch failed"), { name: "TypeError" }) },
+      { body: { data: { issueUpdate: { success: true } } } },
+    ]);
+    await expect(transport.execute(MUTATION, { idempotent: true })).resolves.toEqual({
+      issueUpdate: { success: true },
+    });
+    expect(fake.requests).toHaveLength(2);
+  });
+
+  it("never retries a non-retryable GraphQL error even when idempotent is set", async () => {
+    const { transport, fake } = transportWith([
+      { body: { errors: [{ message: "Invalid input" }] } },
+      { body: { data: { issueUpdate: { success: true } } } },
+    ]);
+    await expect(transport.execute(MUTATION, { idempotent: true })).rejects.toThrow(
+      /Invalid input/,
+    );
+    expect(fake.requests).toHaveLength(1);
+  });
+
+  it("classifies a timeout during response.text() as timedOut", async () => {
+    const transport = createTransport(
+      { getCredential: async () => ({ kind: "pat", token: "lin_api_TESTKEY0123456789" }) },
+      {
+        fetchImpl: async () => ({
+          status: 200,
+          headers: { get: () => null },
+          text: async () => {
+            throw Object.assign(new Error("The operation was aborted due to timeout"), {
+              name: "TimeoutError",
+            });
+          },
+        }),
+      },
+    );
+    const error = await transport.execute(MUTATION).catch((value: unknown) => value);
+    expect(isLinearError(error)).toBe(true);
+    expect((error as { code: string }).code).toBe("timeout");
+    expect((error as { message: string }).message).toContain("did not answer Write in time");
+  });
+
+  it("rejects a JSON null body with a clear error instead of a TypeError", async () => {
+    const { transport } = transportWith([{ status: 200, text: "null" }]);
+    const error = await transport.execute(MUTATION).catch((value: unknown) => value);
+    expect(isLinearError(error)).toBe(true);
+    expect((error as { code: string }).code).toBe("network");
+    expect((error as { message: string }).message).toContain("invalid JSON body");
+  });
+
   it("classifies a non-JSON body by status", async () => {
     const { transport } = transportWith([
       { status: 503, text: "<html>maintenance</html>" },

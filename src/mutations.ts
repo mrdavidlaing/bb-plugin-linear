@@ -1,7 +1,7 @@
 import { parseInstant } from "./format.js";
 import { unwrapMutation } from "./linear/client.js";
 import type { LinearClient } from "./linear/client.js";
-import { isLinearError, refused } from "./linear/errors.js";
+import { isLinearError, mutationFailed, refused } from "./linear/errors.js";
 import type { CommentNode, IssueNode, ProjectHealth } from "./linear/types.js";
 import type { CommentRow, ReactionRow } from "./store/rows.js";
 import type { Store } from "./store/store.js";
@@ -181,6 +181,7 @@ export async function updateIssue(
   return write(deps, what, async () => {
     const result = await deps.clientFor(issueId).updateIssue(issueId, input, {
       initiator: "user",
+      idempotent: true,
       ...(deps.signal ? { signal: deps.signal } : {}),
     });
     const issue = unwrapMutation<IssueNode>(result.issueUpdate, "issue", what);
@@ -212,7 +213,7 @@ export async function postComment(
         body: trimmed,
         ...(input.parentId === undefined ? {} : { parentId: input.parentId }),
       },
-      { initiator: "user", ...(deps.signal ? { signal: deps.signal } : {}) },
+      { initiator: "user", idempotent: true, ...(deps.signal ? { signal: deps.signal } : {}) },
     );
     const comment = unwrapMutation<CommentNode>(
       result.commentCreate,
@@ -251,7 +252,9 @@ export async function react(
         initiator: "user",
         ...(deps.signal ? { signal: deps.signal } : {}),
       });
-      if (!result.reactionDelete.success) throw refused("Linear didn't remove that reaction.");
+      if (result.reactionDelete?.success !== true) {
+        throw mutationFailed("Linear didn't remove that reaction.");
+      }
       const at = deps.now();
       deps.store.deleteReaction(existing.id);
       deps.store.recordEcho(existing.id, at, at);
@@ -308,7 +311,7 @@ export async function editComment(
     const result = await deps.clientFor(existing.issueId).updateComment(
       input.id,
       { body },
-      { initiator: "user", ...(deps.signal ? { signal: deps.signal } : {}) },
+      { initiator: "user", idempotent: true, ...(deps.signal ? { signal: deps.signal } : {}) },
     );
     const comment = unwrapMutation<CommentNode>(
       result.commentUpdate,
@@ -337,7 +340,9 @@ export async function deleteComment(
       initiator: "user",
       ...(deps.signal ? { signal: deps.signal } : {}),
     });
-    if (!result.commentDelete.success) throw refused("Linear didn't delete that comment.");
+    if (result.commentDelete?.success !== true) {
+      throw mutationFailed("Linear didn't delete that comment.");
+    }
     const at = deps.now();
     deps.store.deleteComment(input.id);
     deps.store.recordEcho(input.id, at, at);
@@ -410,6 +415,14 @@ export async function createIssue(
       { initiator: "user", ...(deps.signal ? { signal: deps.signal } : {}) },
     );
     const issue = unwrapMutation<IssueNode>(result.issueCreate, "issue", "create that issue");
+    if (
+      typeof issue.id !== "string" ||
+      issue.id.trim() === "" ||
+      typeof issue.identifier !== "string" ||
+      issue.identifier.trim() === ""
+    ) {
+      throw mutationFailed("Linear said it created the issue but returned no identifier.");
+    }
     absorbIssue(deps, issue);
     return issue;
   });
@@ -434,7 +447,7 @@ export async function postProjectUpdate(
   return write(deps, "Couldn't post that project update", async () => {
     const result = await client.createProjectUpdate(
       { id: input.clientId, projectId: input.projectId, health: input.health, body },
-      { initiator: "user", ...(deps.signal ? { signal: deps.signal } : {}) },
+      { initiator: "user", idempotent: true, ...(deps.signal ? { signal: deps.signal } : {}) },
     );
     const update = unwrapMutation<
       NonNullable<typeof result.projectUpdateCreate.projectUpdate>
@@ -486,8 +499,8 @@ export async function unrelate(
       initiator: "user",
       ...(deps.signal ? { signal: deps.signal } : {}),
     });
-    if (!result.issueRelationDelete.success) {
-      throw refused("Linear didn't remove that relation.");
+    if (result.issueRelationDelete?.success !== true) {
+      throw mutationFailed("Linear didn't remove that relation.");
     }
     const at = deps.now();
     deps.store.deleteRelation(input.relationId);
@@ -512,6 +525,7 @@ export async function attachUrl(
 
     const result = await owner.linkUrl(input, {
       initiator: "user",
+      idempotent: true,
       ...(deps.signal ? { signal: deps.signal } : {}),
     });
     const attachment = unwrapMutation<
@@ -554,10 +568,11 @@ export async function archiveIssue(deps: MutationDeps, issueId: string): Promise
   await write(deps, "Couldn't archive that issue", async () => {
     const result = await deps.clientFor(issueId).archiveIssue(issueId, {
       initiator: "user",
+      idempotent: true,
       ...(deps.signal ? { signal: deps.signal } : {}),
     });
-    if (result.issueArchive.success === false) {
-      throw refused("Linear didn't archive that issue.");
+    if (result.issueArchive?.success !== true) {
+      throw mutationFailed("Linear didn't archive that issue.");
     }
     const at = deps.now();
     const existing = deps.store.issue(issueId);

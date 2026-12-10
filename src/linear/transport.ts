@@ -100,6 +100,11 @@ export interface ExecuteOptions {
   readonly signal?: AbortSignal;
   readonly timeoutMs?: number;
   readonly variables?: Record<string, unknown>;
+  /** Opt-in single retry for mutations that are genuinely idempotent-safe
+   *  (e.g. an update patch or a comment carrying a client-generated UUID).
+   *  Defaults to false: blind retries of non-idempotent creates are never
+   *  allowed. */
+  readonly idempotent?: boolean;
 }
 
 export interface BreakerView {
@@ -362,7 +367,18 @@ export function createTransport(
       session.onBudget?.(snapshot);
     }
 
-    const text = await response.text();
+    let text: string;
+    try {
+      text = await response.text();
+    } catch (cause) {
+      if (session.signal?.aborted) {
+        throw networkFailure("The plugin was reloaded while a Linear request was in flight.");
+      }
+      if (isAbort(cause)) {
+        throw timedOut(`Linear did not answer ${document.name} in time.`);
+      }
+      throw networkFailure(`Couldn't reach Linear: ${describeError(cause)}`, cause);
+    }
 
     if (response.status === 401) {
       throw unauthorized(
@@ -373,9 +389,9 @@ export function createTransport(
       throw forbidden("Linear refused the request: this API key is not allowed to do that.");
     }
 
-    let body: GraphQLBody;
+    let parsed: unknown;
     try {
-      body = JSON.parse(text) as GraphQLBody;
+      parsed = JSON.parse(text);
     } catch {
       // A proxy error page, a maintenance splash, an empty 502. Transient
       // above 500, a real protocol problem below it — and a protocol problem
@@ -386,7 +402,14 @@ export function createTransport(
         : httpFailure(response.status, "and no JSON");
     }
 
-    const errors = body.errors ?? [];
+    if (parsed === null || typeof parsed !== "object" || Array.isArray(parsed)) {
+      throw response.status >= 500
+        ? networkFailure(`Linear returned HTTP ${response.status} and an invalid JSON body.`)
+        : httpFailure(response.status, "and an invalid JSON body");
+    }
+
+    const body = parsed as GraphQLBody;
+    const errors = Array.isArray(body.errors) ? body.errors : [];
     if (errors.length > 0) {
       if (isRateLimitError(errors)) {
         // The reset comes from *this* response's headers — the failing one —
@@ -452,11 +475,14 @@ export function createTransport(
           const linear = isLinearError(error)
             ? error
             : networkFailure(describeError(error), error);
-          // Reads retry once on a transient failure. Mutations never do: they
-          // are not idempotent unless the caller supplied a client-generated
-          // id, and a blind retry of `issueCreate` is a duplicate issue.
+          // Reads retry once on a transient failure. Mutations never do by
+          // default — a blind retry of `issueCreate` risks a duplicate issue.
+          // Callers may opt in with `idempotent: true` only for operations
+          // that are genuinely idempotent-safe (patches, client-UUID comments).
           const canRetry =
-            document.kind === "query" && linear.retryable && attempt === 0;
+            (document.kind === "query" || options_.idempotent === true) &&
+            linear.retryable &&
+            attempt === 0;
           if (canRetry) {
             attempt += 1;
             await sleep(retryDelayMs, session.signal);

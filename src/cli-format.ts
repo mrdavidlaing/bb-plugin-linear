@@ -99,5 +99,6 @@ export function ok(stdout: string): CliResult {
  * jq` fails rather than piping a human-readable apology into a JSON parser.
  */
 export function fail(message: string): CliResult {
-  return { exitCode: 1, stderr: capOutput(message.endsWith("\n") ? message : `${message}\n`) };
+  const text = message.trim() === "" ? "Command failed." : message;
+  return { exitCode: 1, stderr: capOutput(text.endsWith("\n") ? text : `${text}\n`) };
 }
