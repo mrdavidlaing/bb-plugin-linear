@@ -37,6 +37,8 @@ export interface IssuePatch {
   readonly title?: string;
   readonly description?: string;
   readonly parentId?: string | null;
+  /** Position in manually sorted lists; lower is nearer the top. */
+  readonly sortOrder?: number;
   /** Label ids to add and remove, computed by the caller from the difference
    *  between what it read and what the user chose. */
   readonly addLabelIds?: readonly string[];
@@ -72,6 +74,7 @@ export function buildIssueUpdateInput(patch: IssuePatch): Record<string, unknown
   if (patch.title !== undefined) input["title"] = patch.title;
   if (patch.description !== undefined) input["description"] = patch.description;
   if (patch.parentId !== undefined) input["parentId"] = patch.parentId;
+  if (patch.sortOrder !== undefined) input["sortOrder"] = patch.sortOrder;
 
   if (patch.addLabelIds !== undefined && patch.addLabelIds.length > 0) {
     input["addedLabelIds"] = [...patch.addLabelIds];

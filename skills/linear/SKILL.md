@@ -62,6 +62,28 @@ With agent writes set to **Full**, the additional tools are
 `linear_comment_react`, `linear_comment_edit`, and `linear_thread_start`. Comment edits are limited to
 the viewer's own comments. There is deliberately no delete or archive tool.
 
+## Manual order
+
+A view sorted by **Manual** shows issues in an order the whole workspace
+shares. There is no tool for it; use the CLI:
+
+- `bb linear order ENG-12 ENG-15 ENG-9` puts them in that order, first at the
+  top. `bb linear order ENG-12 --after ENG-15` (or `--before`) puts one
+  straight beside another.
+- Add `--dry-run` to see each issue's position now and next without writing.
+  Do that first when the human has not named the exact order.
+- It moves as few listed issues as it can and never an unlisted one, then
+  reads the positions back. A non-zero exit means the order is not the one you
+  asked for: the message names what moved, so relay it and do not assume
+  nothing changed.
+
+It writes the list position (`sortOrder`) only. Sub-issues also have a separate
+position under their parent (`subIssueSortOrder`), which it does not change. If
+siblings nested under one parent still show in the old order, say so.
+
+Order is not priority. If the human wants an issue treated as more urgent, that
+is its priority field.
+
 ## Projects and milestones
 
 An issue can be in one Linear **project**, and in one of that project's

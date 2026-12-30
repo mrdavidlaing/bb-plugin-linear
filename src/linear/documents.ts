@@ -407,6 +407,66 @@ export const ISSUES_EXIST = doc(
   { first: EXISTENCE_PAGE_SIZE },
 );
 
+export const POSITION_PAGE_SIZE = 250;
+
+/**
+ * Where these issues sit in manual order, now.
+ *
+ * Read immediately before and after a reorder: the mirror's copy of a position
+ * is as old as the last tick. No `includeArchived`, so an archived issue comes
+ * back missing instead of being given a place in a list that hides it.
+ */
+export const ISSUE_POSITIONS = doc(
+  "IssuePositions",
+  "query",
+  `query IssuePositions($ids: [ID!]!, $first: Int!) {
+  issues(first: $first, filter: { id: { in: $ids } }) {
+    nodes {
+      id
+      identifier
+      sortOrder
+      subIssueSortOrder
+    }
+  }
+}`,
+  { first: POSITION_PAGE_SIZE },
+);
+
+/**
+ * One page of the teams' open issues in manual order, top first, positions
+ * only — for finding what sits next to an issue.
+ *
+ * Walked from the top because `IssueFilter` cannot filter on `sortOrder`, so
+ * there is no asking for "the next one after this".
+ */
+export const ISSUES_IN_MANUAL_ORDER = doc(
+  "IssuesInManualOrder",
+  "query",
+  `query IssuesInManualOrder($teamIds: [ID!]!, $first: Int!, $after: String) {
+  issues(
+    first: $first
+    after: $after
+    sort: [{ manual: { order: Ascending } }]
+    filter: {
+      team: { id: { in: $teamIds } }
+      state: { type: { nin: ["completed", "canceled"] } }
+    }
+  ) {
+    nodes {
+      id
+      identifier
+      sortOrder
+      subIssueSortOrder
+    }
+    pageInfo {
+      hasNextPage
+      endCursor
+    }
+  }
+}`,
+  { first: POSITION_PAGE_SIZE },
+);
+
 /**
  * Both relation directions of every open issue, ids only.
  *

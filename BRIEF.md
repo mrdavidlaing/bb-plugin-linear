@@ -459,3 +459,23 @@ checklist maintained in `docs/smoke.md` from M2 on.
   (`assign`, `create --assignee`, `issues --assignee`), refusing misses and
   ambiguities before any write. Beat: handle-only `find()` on `assign` and
   silently ignoring non-`me` assignees on `create` and `issues`.
+
+## 2026-12-30 — Manual order from the CLI
+
+- `bb linear order` takes issues in the order they should appear, or places
+  them with `--after` / `--before`, and writes `Issue.sortOrder` one issue at a
+  time through the ordinary `updateIssue` path. The longest run already in
+  order stays put; the rest go straight beside it. Beat: renumbering every
+  listed issue, which is more writes and shifts issues that were already right.
+- Positions are read from Linear, never the mirror, and read back after the
+  writes; a failed write is read back too, because its answer may be what was
+  lost. Beat: trusting the mutation's returned entity, which cannot show what a
+  later write displaced.
+- Neighbours come from walking open issues in manual order from the top, 250 to
+  a request and at most ten requests, stopping once past the place in question.
+  `IssueFilter` cannot filter on `sortOrder`. Beat: placing issues a tiny
+  distance from the anchor without looking, which risks the collisions Linear
+  resolves by moving other issues.
+- `subIssueSortOrder` is not written. Linear documents it as independent of a
+  team list's order and does not say which one a nested view follows. Beat:
+  writing both on a guess, which would reorder the parent's own list unasked.

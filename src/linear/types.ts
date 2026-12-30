@@ -183,6 +183,23 @@ export interface IssuesResult {
   readonly issues: Connection<IssueNode | IssueWithRelationsNode>;
 }
 
+/** An issue's place in manually sorted lists. Lower is nearer the top. */
+export interface IssuePositionNode {
+  readonly id: string;
+  readonly identifier: string;
+  readonly sortOrder: number;
+  /** Its place in its parent's own list, or null without a parent. */
+  readonly subIssueSortOrder: number | null;
+}
+
+export interface IssuePositionsResult {
+  readonly issues: { readonly nodes: readonly IssuePositionNode[] };
+}
+
+export interface IssuesInManualOrderResult {
+  readonly issues: Connection<IssuePositionNode>;
+}
+
 /* ────────────────────────────────────────────────────────────────────────── */
 /* One issue                                                                  */
 /* ────────────────────────────────────────────────────────────────────────── */

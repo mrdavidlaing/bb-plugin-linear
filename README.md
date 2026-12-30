@@ -260,6 +260,7 @@ bb linear teams | bind | unbind | refresh teams and project bindings
 bb linear issues | issue | create | sync  the mirror, read and written
 bb linear move | assign | set | comment   one issue, changed (set --parent files it under another)
 bb linear relabel                         move every matching issue from one label to another
+bb linear order                           issues' manual order: as listed, or --after / --before another
 bb linear relate                          blocks, related, duplicate, similar
 bb linear project | project-update        a project's milestones, health and latest update; post one
 bb linear attach | archive                links; reversible archive
@@ -267,7 +268,17 @@ bb linear inbox | webhook | forget        inbox; webhooks; leave no trace
 bb linear start | link | unlink | work    threads, current and concurrent work
 ```
 
-Every read answers from the local copy, with one exception: `bb linear project <name>` also asks Linear for the project's latest status update, which is not mirrored, and says so when Linear cannot be reached. Run any read with `--json` for machine output. Commands that need a bb project use the one you run them from, or `--project <id>`. `set`, `create`, and `relabel` use `--project` for the Linear project (and `--milestone` for one of that project's milestones), so they take `--bb-project <id>` for the bb project, as do `project` and `project-update`.
+Every read answers from the local copy, with one exception: `bb linear project <name>` also asks Linear for the project's latest status update, which is not mirrored, and says so when Linear cannot be reached. `bb linear order` is a write, and reads positions from Linear before and after it. Run any read with `--json` for machine output. Commands that need a bb project use the one you run them from, or `--project <id>`. `set`, `create`, and `relabel` use `--project` for the Linear project (and `--milestone` for one of that project's milestones), so they take `--bb-project <id>` for the bb project, as do `project` and `project-update`.
+
+`bb linear order` sets the order a view sorted by **Manual** shows, for everyone in the workspace:
+
+```sh
+bb linear order ENG-12 ENG-15 ENG-9          # first at the top
+bb linear order ENG-12 --after ENG-15        # or --before
+bb linear order ENG-12 ENG-15 ENG-9 --dry-run  # positions now and next, nothing written
+```
+
+It moves as few of the listed issues as the order needs, and never an unlisted one. It then reads the positions back, and exits non-zero naming what moved if a write failed or the order is not the one asked for. "Straight after" means among the open issues of the teams this bb project can read. Only Linear's `sortOrder` is written: a sub-issue also has a separate position in its parent's own list (`subIssueSortOrder`), which this leaves alone. Both numbers are in the `--json` output, here and on `bb linear issue`.
 
 </details>
 

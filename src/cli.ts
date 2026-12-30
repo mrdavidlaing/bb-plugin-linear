@@ -39,6 +39,9 @@ function isRelationType(value: string | undefined): value is RelationType {
   return (RELATION_TYPES as readonly string[]).includes(value ?? "");
 }
 
+const ORDER_USAGE =
+  "bb linear order <ENG-123> <ENG-456…> | bb linear order <ENG-123…> --after|--before <ENG-456>  [--dry-run] [--json]";
+
 const RELATE_USAGE = `bb linear relate <ENG-123> <${RELATION_TYPES.join("|")}> <ENG-456>`;
 
 export interface CliEnvironment {
@@ -151,6 +154,13 @@ export interface CliEnvironment {
     dryRun: boolean;
     projectId: string | undefined;
   }): Promise<{ ok: boolean; message: string }>;
+  /** Put issues in manual order: as listed, or beside another issue. */
+  order(args: {
+    identifiers: readonly string[];
+    beside: { identifier: string; side: "after" | "before" } | null;
+    dryRun: boolean;
+    projectId: string | undefined;
+  }): Promise<{ ok: boolean; message: string; data?: Record<string, unknown> }>;
   /** One Linear project in full, or every project when no name is given. */
   project(args: {
     name: string | undefined;
@@ -285,6 +295,12 @@ export const CLI_COMMANDS: readonly PluginCliCommandInfo[] = [
       "bb linear relabel --from <label> --to <label> [--project <name>] [--team <KEY>] [--open-only] [--dry-run] [--bb-project <id>]",
   },
   {
+    name: "order",
+    summary:
+      "Set issues' manual order: as listed, first at the top, or straight after or before another issue",
+    usage: ORDER_USAGE,
+  },
+  {
     name: "project",
     summary:
       "Read one Linear project — its milestones, health and latest status update — or list them all",
@@ -359,6 +375,8 @@ const USAGE = `bb linear — Linear issues, and the bb threads and pull requests
   bb linear set <ENG-123> --parent <ENG-42>  File it under another issue
   bb linear set <ENG-123> --milestone <name>  Put it in a milestone of its project
   bb linear relabel --from <a> --to <b> [--open-only] [--dry-run]  Bulk relabel matching issues
+  bb linear order <ENG-12> <ENG-15> <ENG-9>  Set their manual order, first at the top
+  bb linear order <ENG-12> --after <ENG-15>  Put one straight after another (or --before)
   bb linear project [<name>]    A project's milestones, health and latest update
   bb linear project-update <name> --health at-risk <text…>  Post a status update
   bb linear relate <ENG-123> blocks <ENG-456>  Relate two issues
@@ -724,6 +742,38 @@ export function createCliRunner(env: CliEnvironment): CliRunner {
             projectId: flagString(args, "bb-project") ?? ctx.projectId,
           });
           return writeResult(result, "Couldn't relabel those issues.");
+        }
+
+        case "order": {
+          const identifiers = args.positional.slice(1);
+          if (identifiers.length === 0) return fail(`Which issues? ${ORDER_USAGE}`);
+          for (const side of ["after", "before"]) {
+            if (args.flags[side] === true || args.flags[side] === "") {
+              return fail(`--${side} needs an issue. ${ORDER_USAGE}`);
+            }
+          }
+          const after = flagString(args, "after");
+          const before = flagString(args, "before");
+          if (after !== undefined && before !== undefined) {
+            return fail("Name --after or --before, not both.");
+          }
+          const beside = after ?? before;
+          if (beside === undefined && identifiers.length === 1) {
+            return fail(
+              "One issue has no order by itself. List the others too, or say where it goes with --after or --before <ENG-456>.",
+            );
+          }
+          const result = await env.order({
+            identifiers,
+            beside:
+              beside === undefined
+                ? null
+                : { identifier: beside, side: after === undefined ? "before" : "after" },
+            dryRun: flagBoolean(args, "dry-run"),
+            projectId: projectId(args, ctx),
+          });
+          if (result.ok && wantsJson && result.data !== undefined) return ok(json(result.data));
+          return writeResult(result, "Couldn't reorder those issues.");
         }
 
         case "project": {

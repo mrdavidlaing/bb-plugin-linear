@@ -15,6 +15,9 @@ import {
   BACKFILL_RELATED_PAGE_SIZE,
   ISSUES_BACKFILL,
   ISSUES_EXIST,
+  ISSUES_IN_MANUAL_ORDER,
+  ISSUE_POSITIONS,
+  POSITION_PAGE_SIZE,
   EXISTENCE_PAGE_SIZE,
   ISSUE_PAGE_SIZE,
   TICK,
@@ -78,6 +81,8 @@ import type {
   CommentUpdateResult,
   IssueDetailResult,
   IssueActivityPageResult,
+  IssuePositionsResult,
+  IssuesInManualOrderResult,
   IssuesResult,
   IssueUpdateResult,
   TeamGraphResult,
@@ -154,6 +159,17 @@ export interface LinearClient {
     ids: readonly string[],
     options?: CallOptions,
   ): Promise<{ issues: { nodes: readonly { id: string }[] } }>;
+
+  /** Where these issues sit in manual order, now. An archived or deleted one
+   *  is missing from the answer. */
+  issuePositions(ids: readonly string[], options?: CallOptions): Promise<IssuePositionsResult>;
+
+  /** One page of the teams' open issues in manual order, top first. */
+  issuesInManualOrder(
+    teamIds: readonly string[],
+    after: string | null,
+    options?: CallOptions,
+  ): Promise<IssuesInManualOrderResult>;
 
   /** One issue with everything the detail pane and a spawned thread need.
    *  Deliberately the same document for both, so the spawn path — the one
@@ -360,6 +376,18 @@ export const createLinearClient: LinearClientFactory = (session, options) => {
       transport.execute<{ issues: { nodes: readonly { id: string }[] } }>(
         ISSUES_EXIST,
         call(callOptions, { ids: [...ids], first: EXISTENCE_PAGE_SIZE }),
+      ),
+
+    issuePositions: (ids, callOptions) =>
+      transport.execute<IssuePositionsResult>(
+        ISSUE_POSITIONS,
+        call(callOptions, { ids: [...ids], first: POSITION_PAGE_SIZE }),
+      ),
+
+    issuesInManualOrder: (teamIds, after, callOptions) =>
+      transport.execute<IssuesInManualOrderResult>(
+        ISSUES_IN_MANUAL_ORDER,
+        call(callOptions, { teamIds: [...teamIds], first: POSITION_PAGE_SIZE, after }),
       ),
 
     issueDetail: (id, callOptions) =>

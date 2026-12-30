@@ -55,6 +55,7 @@ import {
   updateIssue,
   type MutationDeps,
 } from "./src/mutations.js";
+import { MAX_ORDERED_ISSUES, orderIssues } from "./src/order.js";
 import {
   buildFacets,
   buildPanelView,
@@ -4351,6 +4352,8 @@ export function createPlugin(makeClient: LinearClientFactory = createLinearClien
             assignee: memberName(issue.assigneeId),
             estimate: issue.estimate,
             dueDate: issue.dueDate,
+            sortOrder: issue.sortOrder,
+            subIssueSortOrder: issue.subIssueSortOrder,
             labels: issue.labelIds
               .map((id) => context.labels.get(id)?.name)
               .filter((name): name is string => name !== undefined),
@@ -4820,6 +4823,75 @@ export function createPlugin(makeClient: LinearClientFactory = createLinearClien
             entries: completed,
           }),
         };
+      },
+
+      order: async ({ identifiers, beside, dryRun, projectId }) => {
+        if (identifiers.length > MAX_ORDERED_ISSUES) {
+          return {
+            ok: false,
+            message: `Order at most ${String(MAX_ORDERED_ISSUES)} issues at a time. Nothing was changed.`,
+          };
+        }
+        const listed: ResolvedIssue[] = [];
+        for (const identifier of identifiers) {
+          const target = await resolveForWrite(identifier, projectId);
+          if ("message" in target) return { ok: false, message: target.message };
+          listed.push(target);
+        }
+        const scope = listed[0]!.scope;
+        // Read scope: the anchor is only pointed at, never moved.
+        const anchor =
+          beside === null ? null : await resolveInScope(beside.identifier, scope, "read");
+        if (anchor !== null && "message" in anchor) return { ok: false, message: anchor.message };
+
+        // By id, so one issue named two ways is still a repeat.
+        const all = anchor === null ? listed : [...listed, anchor];
+        const seen = new Set<string>();
+        for (const { issue } of all) {
+          if (seen.has(issue.id)) {
+            return {
+              ok: false,
+              message: `${issue.identifier} is listed twice. Nothing was changed.`,
+            };
+          }
+          seen.add(issue.id);
+        }
+        // A position is relative to the whole Linear organization, so teams
+        // mix freely and workspaces not at all.
+        if (teamsBySlot(all.map(({ issue }) => issue.teamId)).size > 1) {
+          return {
+            ok: false,
+            message:
+              "Those issues are in different Linear workspaces, which share no manual order. Nothing was changed.",
+          };
+        }
+
+        const teamId = listed[0]!.issue.teamId;
+        try {
+          return await orderIssues(
+            {
+              client: clientForTeam(teamId),
+              // Every readable team in the workspace: a view can mix them, and
+              // "straight after" should hold there too.
+              teamIds: [...teamsBySlot(scope.readTeamIds).values()].find((group) =>
+                group.includes(teamId),
+              ) ?? [teamId],
+              write: (issue, sortOrder) =>
+                updateIssue(mutations, issue.id, { sortOrder }, `move ${issue.identifier}`),
+            },
+            {
+              listed: listed.map(({ issue }) => issue),
+              anchor:
+                anchor === null || beside === null
+                  ? null
+                  : { issue: anchor.issue, side: beside.side },
+              dryRun,
+            },
+          );
+        } catch (error) {
+          // Only the reads before the first write throw out of there.
+          return { ok: false, message: `${describeError(error)}\nNothing was changed.` };
+        }
       },
 
       /**

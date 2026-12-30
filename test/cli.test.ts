@@ -51,6 +51,7 @@ function environment(overrides: Partial<CliEnvironment> = {}): CliEnvironment {
     create: async () => ({ ok: true, message: "Created ENG-2 — A new issue" }),
     set: async () => ({ ok: true, message: "ENG-1: changed priority." }),
     relabel: async () => ({ ok: true, message: 'Relabeled 1 issue from "a" to "b".' }),
+    order: async () => ({ ok: true, message: "Moved 1 of 2 issues:" }),
     relate: async () => ({ ok: true, message: "ENG-1 now blocks ENG-2." }),
     issues: async () => ({
       ok: true,
